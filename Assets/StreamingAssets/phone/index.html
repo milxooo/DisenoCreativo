@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#3b2410">
+<title>Roba Colores</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #3b2410; color: #ebddb5; font-family: system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; }
+  #app { position: fixed; inset: 0; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 8px env(safe-area-inset-bottom); gap: 8px; }
+  #boardWrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  #board { display: grid; gap: 2px; background: #2a1c10; padding: 2px; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .cell { background: #e6d9ae; border-radius: 2px; }
+  #palette { display: grid; grid-template-columns: repeat(9, 1fr); gap: 6px; padding-bottom: 8px; }
+  .sw { position: relative; aspect-ratio: 1; border: 3px solid transparent; border-radius: 8px; padding: 0; font: 700 11px system-ui; color: #fff; text-shadow: 0 0 3px #000; display: flex; align-items: flex-end; justify-content: center; }
+  .sw.sel { border-color: #f2c230; box-shadow: 0 0 0 2px #2a1c10; }
+  .sw.empty { opacity: .35; }
+  #eraser { background: #d2be8c; color: #2a1c10; text-shadow: none; align-items: center; font-size: 22px; }
+  #overlay { position: fixed; inset: 0; background: rgba(42, 28, 16, .94); display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; gap: 12px; z-index: 5; }
+  #overlay.on { display: flex; }
+  #overlay h1 { margin: 0; font-size: 34px; color: #f2c230; }
+  #overlay p { margin: 0; font-size: 20px; max-width: 22em; }
+  #seatDot { display: inline-block; width: 18px; height: 18px; border-radius: 50%; vertical-align: -3px; margin-right: 6px; }
+  #lock { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(42, 28, 16, .8); font-size: 28px; font-weight: 700; color: #f2c230; text-align: center; }
+  #lock.on { display: flex; }
+  #boardBox { position: relative; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="boardWrap"><div id="boardBox"><div id="board"></div><div id="lock"></div></div></div>
+  <div id="palette"></div>
+</div>
+<div id="overlay" class="on"><h1 id="ovTitle">Conectando…</h1><p id="ovText">Un momento.</p></div>
+
+<script>
+(function () {
+  'use strict';
+  var SEAT_COLORS = ['', '#d8363a', '#3c78d8', '#3fae4a', '#8e4fbf'];
+  var KEY = 'robacolores.token';
+  var ws = null, retry = 0, closedForGood = false;
+  var seat = 0, W = 0, H = 0, palette = [], units = [], selected = 0, cells = [], inRound = false, lockLeft = 0, lockAt = 0;
+  var boardEl = document.getElementById('board'), palEl = document.getElementById('palette');
+  var overlay = document.getElementById('overlay'), ovTitle = document.getElementById('ovTitle'), ovText = document.getElementById('ovText');
+  var lockEl = document.getElementById('lock');
+
+  function say(title, text, seatDot) {
+    ovTitle.textContent = title;
+    ovText.innerHTML = '';
+    if (seatDot && seat) { var d = document.createElement('span'); d.id = 'seatDot'; d.style.background = SEAT_COLORS[seat] || '#ccc'; ovText.appendChild(d); }
+    ovText.appendChild(document.createTextNode(text || ''));
+    overlay.classList.add('on');
+  }
+  function hide() { overlay.classList.remove('on'); }
+
+  function token() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
+  function saveToken(t) { try { localStorage.setItem(KEY, t); } catch (e) {} }
+
+  function connect() {
+    if (closedForGood) return;
+    var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    ws = new WebSocket(proto + location.host + '/ws');
+    ws.onopen = function () {
+      retry = 0;
+      ws.send(JSON.stringify({ t: 'join', token: token() }));
+    };
+    ws.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } handle(m); };
+    ws.onclose = function () {
+      if (closedForGood) return;
+      if (!inRound) say('Reconectando…', 'Buscando la pantalla del juego.');
+      retry++;
+      setTimeout(connect, Math.min(4000, 400 * retry));
+    };
+    ws.onerror = function () { try { ws.close(); } catch (e) {} };
+  }
+
+  function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+
+  function handle(m) {
+    switch (m.t) {
+      case 'lobby':
+        seat = m.seat; if (m.token) saveToken(m.token); inRound = false;
+        say('Jugador ' + seat, 'Estás dentro. Esperando a que empiece la partida (' + m.count + ' conectado' + (m.count === 1 ? '' : 's') + ').', true);
+        break;
+      case 'started':
+        seat = m.seat; if (m.token) saveToken(m.token);
+        if (!inRound) say('¡A jugar!', 'Mira la pantalla grande.', true);
+        break;
+      case 'full':
+        closedForGood = true;
+        say(m.why === 'full' ? 'Sala llena' : m.why === 'timeout' ? 'Te desconectaste' : 'Partida en curso',
+            m.why === 'full' ? 'Ya hay 4 jugadores en esta sala.' : m.why === 'timeout' ? 'Pasó el tiempo para volver a entrar.' : 'Esta partida ya empezó.');
+        break;
+      case 'wait':
+        inRound = false; say('Espera', m.text || '', true);
+        break;
+      case 'round':
+        startRound(m);
+        break;
+      case 'cell':
+        if (m.x >= 0 && m.y >= 0 && m.x < W && m.y < H) setCell(m.x, m.y, m.c);
+        if (m.units) { units = m.units; paintPalette(); }
+        if (m.why === 'units') flashPalette();
+        break;
+      case 'time':
+        setLock(m.lock || 0);
+        break;
+      case 'end':
+        inRound = false;
+        say(m.you ? '¡Ganaste!' : m.winner ? 'Ganó el jugador ' + m.winner : 'Se acabó el tiempo',
+            m.you ? 'Completaste la figura primero.' : m.winner ? 'Completó la figura antes que tú.' : 'Nadie completó la figura.', true);
+        break;
+      case 'over':
+        inRound = false;
+        say(m.you ? '¡Ganaste la partida!' : m.winner ? 'Ganó el jugador ' + m.winner : 'Fin de la partida', '', true);
+        break;
+      case 'out':
+        closedForGood = true; inRound = false;
+        say('Quedaste fuera', 'Te desconectaste demasiado tiempo.');
+        break;
+    }
+  }
+
+  function startRound(m) {
+    W = m.w; H = m.h; palette = m.palette; units = m.units; cells = m.cells.slice();
+    if (selected >= palette.length) selected = 0;
+    inRound = true;
+    paintPalette(); buildBoard(); setLock(m.lock || 0);   // primero la paleta: su alto cuenta para el tamano de la cuadricula
+    requestAnimationFrame(sizeBoard);
+    hide();
+  }
+
+  function setLock(secs) {
+    lockLeft = secs; lockAt = Date.now();
+    if (secs > 0) { lockEl.textContent = 'Espera ' + secs + ' s'; lockEl.classList.add('on'); }
+    else lockEl.classList.remove('on');
+  }
+  setInterval(function () {
+    if (lockLeft <= 0) return;
+    var left = Math.ceil(lockLeft - (Date.now() - lockAt) / 1000);
+    if (left <= 0) { lockLeft = 0; lockEl.classList.remove('on'); } else lockEl.textContent = 'Espera ' + left + ' s';
+  }, 250);
+
+  function sizeBoard() {
+    var wrap = document.getElementById('boardWrap').getBoundingClientRect();
+    var cell = Math.floor(Math.min((wrap.width - 4 - (W - 1) * 2) / W, (wrap.height - 4 - (H - 1) * 2) / H));
+    if (cell < 8) cell = 8;
+    boardEl.style.gridTemplateColumns = 'repeat(' + W + ',' + cell + 'px)';
+    boardEl.style.gridTemplateRows = 'repeat(' + H + ',' + cell + 'px)';
+  }
+
+  function buildBoard() {
+    boardEl.innerHTML = '';
+    for (var i = 0; i < W * H; i++) {
+      var d = document.createElement('div'); d.className = 'cell'; boardEl.appendChild(d);
+    }
+    sizeBoard();
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) setCell(x, y, cells[y * W + x]);
+  }
+  window.addEventListener('resize', function () { if (W) sizeBoard(); });
+
+  function setCell(x, y, c) {
+    cells[y * W + x] = c;
+    var el = boardEl.children[y * W + x];
+    if (el) el.style.background = c >= 0 && palette[c] ? palette[c] : '#e6d9ae';
+  }
+
+  function paintPalette() {
+    palEl.innerHTML = '';
+    for (var c = 0; c < palette.length; c++) {
+      (function (c) {
+        var b = document.createElement('button');
+        b.className = 'sw' + (c === selected ? ' sel' : '') + (units[c] <= 0 ? ' empty' : '');
+        b.style.background = palette[c];
+        b.textContent = units[c];
+        b.onclick = function () { selected = c; paintPalette(); };
+        palEl.appendChild(b);
+      })(c);
+    }
+    var e = document.createElement('button');
+    e.className = 'sw' + (selected === -1 ? ' sel' : ''); e.id = 'eraser'; e.textContent = '✕';
+    e.onclick = function () { selected = -1; paintPalette(); };
+    palEl.appendChild(e);
+    palEl.style.gridTemplateColumns = 'repeat(' + (palette.length + 1) + ', 1fr)';
+  }
+  function flashPalette() { if (navigator.vibrate) navigator.vibrate(60); }
+
+  // Pintar arrastrando el dedo: cada celda se propone una sola vez por trazo. El anfitrion decide si vale.
+  var painting = false, last = -1;
+  function cellAt(ev) {
+    var el = document.elementFromPoint(ev.clientX, ev.clientY);
+    if (!el || el.parentNode !== boardEl) return -1;
+    return Array.prototype.indexOf.call(boardEl.children, el);
+  }
+  var lastPt = null;
+  // Un dedo rapido salta varias celdas entre dos eventos: se recorre el segmento para no dejar huecos.
+  function strokeTo(ev) {
+    var pt = { clientX: ev.clientX, clientY: ev.clientY };
+    if (lastPt) {
+      var dx = pt.clientX - lastPt.clientX, dy = pt.clientY - lastPt.clientY;
+      var steps = Math.min(60, Math.ceil(Math.sqrt(dx * dx + dy * dy) / 8));
+      for (var k = 1; k < steps; k++) stroke({ clientX: lastPt.clientX + dx * k / steps, clientY: lastPt.clientY + dy * k / steps });
+    }
+    stroke(pt);
+    lastPt = pt;
+  }
+  function stroke(ev) {
+    if (!inRound || lockLeft > 0) return;
+    var i = cellAt(ev);
+    if (i < 0 || i === last) return;
+    last = i;
+    var x = i % W, y = Math.floor(i / W);
+    if (selected >= 0) { if (cells[i] !== selected) send({ t: 'paint', x: x, y: y, c: selected }); }
+    else if (cells[i] >= 0) send({ t: 'erase', x: x, y: y });
+  }
+  boardEl.addEventListener('pointerdown', function (ev) { painting = true; last = -1; try { boardEl.setPointerCapture(ev.pointerId); } catch (e) {} lastPt = null; strokeTo(ev); ev.preventDefault(); });
+  boardEl.addEventListener('pointermove', function (ev) { if (painting) { strokeTo(ev); ev.preventDefault(); } });
+  function stop() { painting = false; last = -1; lastPt = null; }
+  boardEl.addEventListener('pointerup', stop);
+  boardEl.addEventListener('pointercancel', stop);
+  document.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  // El navegador de un telefono suspende las conexiones al apagar la pantalla: al volver se reconecta solo.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && (!ws || ws.readyState > 1)) connect();
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

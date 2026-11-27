@@ -1,0 +1,16 @@
+{
+    "name": "RobaColores.Game.Net",
+    "rootNamespace": "RobaColores.Game.Net",
+    "references": [
+        "RobaColores.Game.Core"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": true
+}

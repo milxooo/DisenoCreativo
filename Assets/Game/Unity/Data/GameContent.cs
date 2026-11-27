@@ -15,6 +15,7 @@ namespace RobaColores.Game.Presentation
         public Font uiFont;
         public GameObject markerPrefab;   // marcador dorado para las opciones de camino
         public MenuArt menuArt;           // imagenes del menu principal (provisionales)
+        public List<MapDefinition> maps = new List<MapDefinition>();   // mapas que se pueden elegir antes de iniciar
 
         public FigureCatalog BuildCatalog()
         {

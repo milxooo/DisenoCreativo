@@ -27,6 +27,8 @@ namespace RobaColores.Game.Presentation
         public double scoreCorrect = 1.0;
         public double scoreWrong = 1.0;
         public double scoreMissing = 0.5;
+        [Tooltip("Modo por turnos: segundos de la figura individual de cada turno.")]
+        public float turnSeconds = 60f;
         public List<MoveFaceData> moveDieFaces = new List<MoveFaceData>();
 
         public GameConfig ToConfig(int paletteSize)
@@ -38,6 +40,7 @@ namespace RobaColores.Game.Presentation
                 AllowRepeatedCharacters = allowRepeatedCharacters,
                 InitialUnitsPerColor = initialUnitsPerColor,
                 MinigameSeconds = minigameSeconds,
+                TurnSeconds = turnSeconds,
                 TimePenaltySeconds = timePenaltySeconds,
                 PaletteSize = paletteSize,
                 Score = new ScoreWeights { Correct = scoreCorrect, Wrong = scoreWrong, Missing = scoreMissing },

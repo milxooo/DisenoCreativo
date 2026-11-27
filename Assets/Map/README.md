@@ -63,3 +63,9 @@ Lectura del mapa:
 - Terreno y decoración: `Editor/MapAGenerator.cs` (`Classify`, `Decorate`).
 - Cambia los datos y ejecuta **Roba Colores > Fase 3 - Generar Mapa A** (regenera la escena completa). No edites a mano los chunks de `Terreno/`, se sobrescriben.
 - `MapALayoutLegacy` conserva el layout anterior solo para comparar (menú **Analizar rutas Mapa A** imprime antes y después).
+
+## Variantes (mapas B y C)
+- `Scenes/MapaB.unity` + `Prefabs/MapaB.prefab` (**La Cadena**: dos cruces en X seguidos; pesos 5-11-11-5) y `Scenes/MapaC.unity` + `Prefabs/MapaC.prefab` (**El Gran Rombo**: brazos cortos, carriles largos y un cruce central; pesos 6-20-6). Trazados en `Editor/MapALayout.cs` (`MapVariantLayouts.Chain` y `.Rombo`); relieve y decoración propios en `Editor/MapAGenerator.cs` (`TerrainB/C`, `SceneryB/C`). Se regeneran con **Roba Colores > Fase 3 - Generar Mapa B / C**; el Mapa A se conserva tal cual.
+- **Cómo se mide la longitud:** en casillas (pasos), exacta: toda ruta INICIO → META de los tres mapas mide **32**. Dentro de un mapa los tramos alternativos se igualan en distancia con arcos (A 67.86, B 67.20, C 68.07 unidades; diferencia entre mapas < 2 %). Si algún cruce tiene los dos tramos de distinto peso (5 y 6), da igual: cualquier combinación suma lo mismo.
+- **Verificación automática:** `Tests/Editor/MapRouteTests.cs` (casillas en cada prefab con `RouteVerifier`, y distancias en los trazados) y `Roba Colores > Registrar mapas en el contenido`.
+- Los scripts del mapa ahora son dos ensamblados (`RobaColores.Map` y `RobaColores.Map.Editor`) para poder probarlos; no cambia nada en las escenas.

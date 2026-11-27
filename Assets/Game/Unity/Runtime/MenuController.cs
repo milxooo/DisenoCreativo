@@ -15,7 +15,7 @@ namespace RobaColores.Game.Presentation
     public sealed class MenuController : MonoBehaviour
     {
         [SerializeField] GameContent content;
-        [Tooltip("Solo pruebas: pantalla con la que arranca (0 principal, 1 seleccion, 2 opciones, 3 personajes).")]
+        [Tooltip("Solo pruebas: pantalla con la que arranca (0 principal, 1 seleccion, 2 opciones, 3 personajes, 4 modo y mapa, 5 sala del modo simultaneo).")]
         [SerializeField] int debugStartScreen;
         [Tooltip("Solo pruebas: elige y confirma automaticamente a todos los jugadores.")]
         [SerializeField] bool debugAutoSelect;
@@ -27,7 +27,7 @@ namespace RobaColores.Game.Presentation
         const string GameScene = "Partida";
 
         RectTransform stage;
-        CanvasGroup mainGroup, selectionGroup, optionsGroup, galleryGroup, current;
+        CanvasGroup mainGroup, modeGroup, lobbyGroup, selectionGroup, optionsGroup, galleryGroup, current;
         CharacterSelection selection;
         CharacterSelectionView selectionView;
         DiceShowcase mainDice;
@@ -49,6 +49,7 @@ namespace RobaColores.Game.Presentation
             UiKit.EnsureEventSystem();
             Time.timeScale = 1f;
             SessionSetup.Clear();
+            RoomHost.Shutdown();   // al volver de una partida simultanea se cierra la sala anterior
 
             var canvas = UiKit.CreateCanvas("MenuCanvas", 0, new Vector2(1920, 1080));
             var wood = UiKit.Panel(canvas.transform, "Fondo", new Color32(0x3B, 0x24, 0x10, 255));
@@ -74,6 +75,8 @@ namespace RobaColores.Game.Presentation
                 Debug.LogError("Hay menos personajes (" + content.characters.Count + ") que jugadores (" + content.settings.maxPlayers + ") y no se permite repetir: no se podra empezar.");
 
             BuildMain();
+            BuildMode();
+            BuildLobby();
             BuildSelection();
             BuildOptions();
             BuildGallery();
@@ -88,6 +91,8 @@ namespace RobaColores.Game.Presentation
                 case 1: ShowImmediately(selectionGroup); break;
                 case 2: ShowImmediately(optionsGroup); break;
                 case 3: ShowImmediately(galleryGroup); break;
+                case 4: ShowImmediately(modeGroup); break;
+                case 5: SessionSetup.Mode = GameMode.Simultaneo; ShowImmediately(lobbyGroup); break;
                 default: mainGroup.gameObject.SetActive(true); current = mainGroup; StartCoroutine(EnterMain()); break;
             }
             if (debugAutoStart) StartCoroutine(AutoStart());
@@ -188,7 +193,7 @@ namespace RobaColores.Game.Presentation
             string[] labels = { "JUGAR", "OPCIONES", "PERSONALIZAR" };
             float[] centerY = { 764f, 658f, 560f };
             Sprite[] icons = { art != null ? art.swordIcon : null, art != null ? art.compassIcon : null, art != null ? art.chestIcon : null };
-            Action[] actions = { () => GoTo(selectionGroup), () => GoTo(optionsGroup), () => GoTo(galleryGroup) };
+            Action[] actions = { () => GoTo(modeGroup), () => GoTo(optionsGroup), () => GoTo(galleryGroup) };
             for (int i = 0; i < 3; i++)
             {
                 var holder = UiKit.Rect(g, "Entrada" + labels[i]);
@@ -286,8 +291,42 @@ namespace RobaColores.Game.Presentation
         void BuildSelection()
         {
             var g = Group("Seleccion", out selectionGroup);
-            selectionView = CharacterSelectionView.Create(g, content, selection, RequestStart,
-                () => GoTo(mainGroup, () => { StartCoroutine(EnterMain()); }));
+            selectionView = CharacterSelectionView.Create(g, content, selection, RequestStart, () => GoTo(modeGroup));
+        }
+
+        // Modo y mapa: el dueno de la sala elige antes de iniciar. Por turnos sigue con la seleccion de personajes.
+        void BuildMode()
+        {
+            var g = Group("Modo", out modeGroup);
+            ModeSelectionView.Create(g, content, ContinueFromMode, () => GoTo(mainGroup, () => StartCoroutine(EnterMain())));
+        }
+
+        void ContinueFromMode(GameMode mode)
+        {
+            if (mode == GameMode.Turnos) GoTo(selectionGroup);
+            else GoTo(lobbyGroup);
+        }
+
+        // Sala de espera del modo simultaneo: QR, asientos por orden de llegada y COMENZAR.
+        void BuildLobby()
+        {
+            var g = Group("Sala", out lobbyGroup);
+            LobbyView.Create(g, content, RequestStartSimultaneous, () => { RoomHost.Shutdown(); GoTo(modeGroup); });
+        }
+
+        void RequestStartSimultaneous()
+        {
+            var host = RoomHost.Instance;
+            if (starting || transitioning || host == null || host.Room == null || host.Room.ConnectedCount < LobbyView.MinPlayers) return;
+            int seats = host.Room.Start();   // cierra la sala: nadie nuevo entra y los asientos quedan 1..N
+            try { SessionSetup.CommitSeats(seats, content.characters.Count); }
+            catch (Exception e)
+            {
+                Debug.LogError("No se pudo iniciar la partida: " + e.Message);
+                return;
+            }
+            starting = true;
+            StartCoroutine(LaunchRoutine());
         }
 
         // Inicio de la partida: valida la seleccion, la guarda en SessionSetup y lanza los dados antes de cargar la escena.

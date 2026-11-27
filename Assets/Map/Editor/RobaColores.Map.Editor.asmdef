@@ -1,0 +1,19 @@
+{
+    "name": "RobaColores.Map.Editor",
+    "rootNamespace": "RobaColores.Map.Editor",
+    "references": [
+        "RobaColores.Game.Core",
+        "RobaColores.Map"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

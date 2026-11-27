@@ -280,3 +280,85 @@ namespace RobaColores.Map.Editor
         }
     }
 }
+
+namespace RobaColores.Map.Editor
+{
+    // Trazados de los mapas B y C. Igual que el Mapa A, todas las rutas INICIO -> META miden exactamente 32 casillas
+    // (el peso de cada tramo se fija a mano) y la misma longitud en unidades (los tramos alternativos se igualan con arcos).
+    public static class MapVariantLayouts
+    {
+        public const int RouteSteps = 32;
+        const float StartZ = 5f, FinishZ = 43f, CenterX = 32f;
+        const float Spacing = MapAGeometry.TileSpacing;
+
+        static Vector2 V(float x, float z) { return new Vector2(x, z); }
+
+        static void Edge(Layout l, string a, string b, int weight, float target, bool bulge, float sign)
+        {
+            var e = new LayoutEdge { a = a, b = b, weight = weight };
+            e.pts = MapAGeometry.Meander(l.nodes[a], l.nodes[b], target, bulge, sign, out e.amplitude, out e.minRadius);
+            e.length = MapAGeometry.Length(e.pts);
+            l.edges.Add(e);
+        }
+
+        // Mapa B "Cadena": dos cruces en X uno tras otro. Etapas: salida (5), cruce 1 (11), cruce 2 (11), llegada (5) = 32.
+        // Los dos tramos que llegan a un cruce pesan 5 y los dos que salen pesan 6, asi que cualquier combinacion suma 11.
+        public static Layout Chain()
+        {
+            var l = new Layout();
+            float t0 = 5 * Spacing, cross = 11 * Spacing, total = FinishZ - StartZ;
+            float lo = 0.1f, hi = t0 - 0.01f;
+            for (int i = 0; i < 60; i++)   // medio ancho de carril para que las cuatro etapas de altura sumen el alto del mapa
+            {
+                float mid = (lo + hi) * 0.5f;
+                float f = 2f * Mathf.Sqrt(t0 * t0 - mid * mid) + 2f * Mathf.Sqrt(Mathf.Max(0f, cross * cross - 4f * mid * mid)) - total;
+                if (f > 0f) lo = mid; else hi = mid;
+            }
+            float ls = (lo + hi) * 0.5f;
+            float h0 = Mathf.Sqrt(t0 * t0 - ls * ls), dz = Mathf.Sqrt(cross * cross - 4f * ls * ls);
+            float z1 = StartZ + h0, z2 = z1 + dz, z3 = z2 + dz;
+
+            var n = l.nodes;
+            n["S"] = V(CenterX, StartZ); n["M"] = V(CenterX, FinishZ);
+            n["A1"] = V(CenterX - ls, z1); n["C1"] = V(CenterX + ls, z1);
+            n["A2"] = V(CenterX - ls, z2); n["C2"] = V(CenterX + ls, z2);
+            n["A3"] = V(CenterX - ls, z3); n["C3"] = V(CenterX + ls, z3);
+            n["X1"] = V(CenterX, (z1 + z2) * 0.5f); n["X2"] = V(CenterX, (z2 + z3) * 0.5f);
+
+            Edge(l, "S", "A1", 5, 0f, true, 1f); Edge(l, "S", "C1", 5, 0f, true, -1f);
+            Edge(l, "A3", "M", 5, 0f, true, 1f); Edge(l, "C3", "M", 5, 0f, true, -1f);
+
+            float crossLen = Vector2.Distance(n["A1"], n["C2"]);
+            Edge(l, "A1", "A2", 11, crossLen, true, 1f); Edge(l, "C1", "C2", 11, crossLen, true, -1f);
+            Edge(l, "A1", "X1", 5, 0f, true, 1f); Edge(l, "C1", "X1", 5, 0f, true, 1f);
+            Edge(l, "X1", "C2", 6, 0f, true, 1f); Edge(l, "X1", "A2", 6, 0f, true, 1f);
+            Edge(l, "A2", "A3", 11, crossLen, true, 1f); Edge(l, "C2", "C3", 11, crossLen, true, -1f);
+            Edge(l, "A2", "X2", 5, 0f, true, 1f); Edge(l, "C2", "X2", 5, 0f, true, 1f);
+            Edge(l, "X2", "C3", 6, 0f, true, 1f); Edge(l, "X2", "A3", 6, 0f, true, 1f);
+            return l;
+        }
+
+        // Mapa C "Rombo": brazos cortos de salida y llegada (6), carriles laterales largos y un solo cruce central en X (20) = 32.
+        public static Layout Rombo()
+        {
+            var l = new Layout();
+            const float ls = 12.5f;
+            float t0 = 6 * Spacing;
+            float h = Mathf.Sqrt(t0 * t0 - ls * ls);
+            var n = l.nodes;
+            n["S"] = V(CenterX, StartZ); n["M"] = V(CenterX, FinishZ);
+            n["A1"] = V(CenterX - ls, StartZ + h); n["C1"] = V(CenterX + ls, StartZ + h);
+            n["A2"] = V(CenterX - ls, FinishZ - h); n["C2"] = V(CenterX + ls, FinishZ - h);
+            n["X"] = V(CenterX, (StartZ + FinishZ) * 0.5f);
+
+            Edge(l, "S", "A1", 6, 0f, true, 1f); Edge(l, "S", "C1", 6, 0f, true, -1f);
+            Edge(l, "A2", "M", 6, 0f, true, 1f); Edge(l, "C2", "M", 6, 0f, true, -1f);
+
+            float crossLen = Vector2.Distance(n["A1"], n["C2"]);
+            Edge(l, "A1", "A2", 20, crossLen, true, 1f); Edge(l, "C1", "C2", 20, crossLen, true, -1f);
+            Edge(l, "A1", "X", 10, 0f, true, 1f); Edge(l, "X", "C2", 10, 0f, true, 1f);
+            Edge(l, "C1", "X", 10, 0f, true, 1f); Edge(l, "X", "A2", 10, 0f, true, 1f);
+            return l;
+        }
+    }
+}

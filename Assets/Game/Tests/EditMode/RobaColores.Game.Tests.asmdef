@@ -3,6 +3,7 @@
     "rootNamespace": "RobaColores.Game.Tests",
     "references": [
         "RobaColores.Game.Core",
+        "RobaColores.Game.Net",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

@@ -122,6 +122,27 @@ namespace RobaColores.Game.Core
             if (list.Count == 0) throw new InvalidOperationException("No hay figuras de la categoria " + category);
             return list[rng.Next(0, list.Count)];
         }
+
+        // Como Pick, pero evita repetir figuras recientes: prefiere una que no este en las ultimas "recientes" entregadas
+        // y, como minimo, nunca repite la anterior (si la categoria tiene mas de una figura). Solo lo usan los modos Turnos y Simultaneo.
+        public FigureDefinition PickAvoiding(Category category, Difficulty difficulty, IList<string> recentIds, IRandom rng)
+        {
+            var list = Find(category, difficulty);
+            if (list.Count == 0) list = Find(category, null);
+            if (list.Count == 0) throw new InvalidOperationException("No hay figuras de la categoria " + category);
+            for (int avoid = Math.Min(recentIds.Count, list.Count - 1); avoid >= 0; avoid--)
+            {
+                var pool = new List<FigureDefinition>();
+                foreach (var f in list)
+                {
+                    bool recent = false;
+                    for (int i = recentIds.Count - avoid; i < recentIds.Count; i++) if (recentIds[i] == f.Id) { recent = true; break; }
+                    if (!recent) pool.Add(f);
+                }
+                if (pool.Count > 0) return pool[rng.Next(0, pool.Count)];
+            }
+            return list[rng.Next(0, list.Count)];
+        }
     }
 
     public sealed class EvaluationResult

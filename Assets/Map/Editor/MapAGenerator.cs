@@ -15,26 +15,60 @@ namespace RobaColores.Map.Editor
     {
         const int Width = 64, Depth = 48;
         const float GroundTop = 1f, WaterTop = 0.4f;
-        const string ScenePath = "Assets/Map/Scenes/MapaA.unity";
-        const string MeshDir = "Assets/Map/Meshes/MapaA";
-
         enum Kind { Water, Sand, Grass, Rock, Wood, Parchment, Gold }
 
         static Vector2 V(float x, float z) { return new Vector2(x, z); }
 
-        static readonly string[] Junctions = { "A1", "C1", "A2", "C2", "X" };
+        // Cada mapa es una "variante": su trazado, la semilla de colores de las casillas, el relieve de la escenografia y su decoracion.
+        sealed class Variant
+        {
+            public string name;
+            public Func<Layout> layout;
+            public int seed;
+            public Func<int, int, Vector2, Kind?> terrain;   // relieve extra (islas, rocas...) o null
+            public Action scenery;                           // decoracion propia del mapa
+        }
+
+        static Variant current;
+        static string[] Junctions;
+        static string ScenePath { get { return "Assets/Map/Scenes/" + current.name + ".unity"; } }
+        static string MeshDir { get { return "Assets/Map/Meshes/" + current.name; } }
+
+        static readonly Variant MapA = new Variant { name = "MapaA", layout = MapALayoutBalanced.Build, seed = 11, terrain = TerrainA, scenery = SceneryA };
+        static readonly Variant MapB = new Variant { name = "MapaB", layout = MapVariantLayouts.Chain, seed = 23, terrain = TerrainB, scenery = SceneryB };
+        static readonly Variant MapC = new Variant { name = "MapaC", layout = MapVariantLayouts.Rombo, seed = 37, terrain = TerrainC, scenery = SceneryC };
 
         [MenuItem("Roba Colores/Fase 3 - Generar Mapa A")]
-        public static void Run()
+        public static void Run() { Generate(MapA); }
+
+        [MenuItem("Roba Colores/Fase 3 - Generar Mapa B")]
+        public static void RunB() { Generate(MapB); }
+
+        [MenuItem("Roba Colores/Fase 3 - Generar Mapa C")]
+        public static void RunC() { Generate(MapC); }
+
+        // Regenera los mapas B y C (el A no se toca).
+        public static void GenerateVariants() { Generate(MapB); Generate(MapC); }
+
+        static void Generate(Variant variant)
         {
+            current = variant;
             MapSignGenerator.Run();
-            if (!AssetDatabase.IsValidFolder(MeshDir)) AssetDatabase.CreateFolder("Assets/Map/Meshes", "MapaA");
+            if (!AssetDatabase.IsValidFolder(MeshDir)) AssetDatabase.CreateFolder("Assets/Map/Meshes", variant.name);
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-            var root = new GameObject("MapaA");
+            var root = new GameObject(variant.name);
             var material = AssetDatabase.LoadAssetAtPath<Material>("Assets/Map/Materials/MapAtlas.mat");
 
-            var layout = MapALayoutBalanced.Build();
+            var layout = variant.layout();
+            var junctionList = new List<string>();
+            foreach (var node in layout.nodes.Keys)
+            {
+                int degree = 0;
+                foreach (var e in layout.edges) if (e.a == node || e.b == node) degree++;
+                if (degree >= 3) junctionList.Add(node);   // intersecciones: llevan plaza y farol
+            }
+            Junctions = junctionList.ToArray();
             var pathPts = new List<Vector2>();
             foreach (var e in layout.edges)
                 for (int k = 0; k < e.pts.Count; k += 2) pathPts.Add(e.pts[k]);
@@ -45,7 +79,7 @@ namespace RobaColores.Map.Editor
             SetupLightAndCamera(root.transform);
 
             // El mapa tambien se guarda como prefab para reutilizarlo en la escena de partida.
-            PrefabUtility.SaveAsPrefabAssetAndConnect(root, "Assets/Map/Prefabs/MapaA.prefab", InteractionMode.AutomatedAction);
+            PrefabUtility.SaveAsPrefabAssetAndConnect(root, "Assets/Map/Prefabs/" + current.name + ".prefab", InteractionMode.AutomatedAction);
             EditorSceneManager.SaveScene(scene, ScenePath);
             AssetDatabase.SaveAssets();
         }
@@ -68,7 +102,7 @@ namespace RobaColores.Map.Editor
                     if (dist[e.b] != int.MaxValue && dist[e.b] + e.weight < dist[e.a]) dist[e.a] = dist[e.b] + e.weight;
                 }
 
-            var rng = new System.Random(11);
+            var rng = new System.Random(current.seed);
             var usage = new int[7];
             var nodeColor = new Dictionary<string, PathTileColor>();
             foreach (var n in layout.nodes.Keys) nodeColor[n] = PickColor(rng, usage, -1, -1);
@@ -198,6 +232,16 @@ namespace RobaColores.Map.Editor
             if (d <= 1.6f) return Kind.Sand;                                                // cinta del camino (3 de ancho)
             foreach (var p in plazas) if (Vector2.Distance(p, c) <= 2.7f) return Kind.Sand; // plazas de interseccion
 
+            var extra = current.terrain(x, z, c);                                            // relieve propio de cada mapa
+            if (extra.HasValue) return extra.Value;
+            if (d <= 2.2f) return Kind.Grass;                                               // borde fino del sendero
+            return Kind.Water;
+        }
+
+        // ---------------- Relieve de cada mapa ----------------
+
+        static Kind? TerrainA(int x, int z, Vector2 c)
+        {
             if (x >= 3 && x <= 8 && z >= 2 && z <= 7) return Kind.Rock;                     // montanas
             if (Vector2.Distance(c, V(10.5f, 12f)) <= 3f) return Kind.Rock;                   // cueva
             float di = Vector2.Distance(c, V(55, 6));                                        // isla palmera
@@ -209,8 +253,42 @@ namespace RobaColores.Map.Editor
             if (Vector2.Distance(c, V(3, 14)) <= 2.5f) return Kind.Sand;                    // X del tesoro
             if (x >= 3 && x <= 7 && z >= 41 && z <= 45) return Kind.Parchment;              // rosa de los vientos
             if (Vector2.Distance(c, V(32, 14)) <= 1.6f) return Kind.Sand;                   // islote del ancla
-            if (d <= 2.2f) return Kind.Grass;                                               // borde fino del sendero
-            return Kind.Water;
+            return null;
+        }
+
+        // Mapa B: rocas en la esquina inferior izquierda, dos islas de palmeras, pergamino arriba a la derecha.
+        static Kind? TerrainB(int x, int z, Vector2 c)
+        {
+            if (Vector2.Distance(c, V(6, 6)) <= 3.6f) return Kind.Rock;                     // montana
+            if (Vector2.Distance(c, V(8.5f, 13)) <= 2.2f) return Kind.Rock;                 // cueva
+            float di = Vector2.Distance(c, V(57, 10));                                       // isla palmera este
+            if (di <= 3.6f) return Kind.Grass;
+            if (di <= 5.6f) return Kind.Sand;
+            float di2 = Vector2.Distance(c, V(8, 38));                                       // isla palmera oeste
+            if (di2 <= 3f) return Kind.Grass;
+            if (di2 <= 4.8f) return Kind.Sand;
+            if (Vector2.Distance(c, V(4, 24)) <= 2.2f) return Kind.Sand;                    // X del tesoro
+            if (x >= 52 && x <= 57 && z >= 38 && z <= 42) return Kind.Parchment;            // rosa de los vientos
+            if (Vector2.Distance(c, V(32, 11)) <= 1.6f) return Kind.Sand;                   // islote del ancla
+            if (Vector2.Distance(c, V(32, 37)) <= 1.6f) return Kind.Rock;                   // roca en medio
+            return null;
+        }
+
+        // Mapa C: la bahia central queda libre para el monstruo y el barco; islas en las esquinas.
+        static Kind? TerrainC(int x, int z, Vector2 c)
+        {
+            if (Vector2.Distance(c, V(5, 40)) <= 3.4f) return Kind.Rock;                    // montana
+            if (Vector2.Distance(c, V(5, 9)) <= 2.2f) return Kind.Rock;                     // cueva
+            float di = Vector2.Distance(c, V(59, 38));                                       // isla palmera
+            if (di <= 3.2f) return Kind.Grass;
+            if (di <= 5f) return Kind.Sand;
+            float di2 = Vector2.Distance(c, V(59, 15));                                      // islote este
+            if (di2 <= 2f) return Kind.Grass;
+            if (di2 <= 3.4f) return Kind.Sand;
+            if (Vector2.Distance(c, V(3, 24)) <= 2.2f) return Kind.Sand;                    // X del tesoro
+            if (x >= 55 && x <= 59 && z >= 2 && z <= 6) return Kind.Parchment;               // rosa de los vientos
+            if (Vector2.Distance(c, V(32, 11)) <= 1.6f) return Kind.Sand;                   // islote del ancla
+            return null;
         }
 
         // ---------------- Decoracion ----------------
@@ -228,7 +306,7 @@ namespace RobaColores.Map.Editor
             Place("ArcoInicio", 32f, 1.8f, 0, GroundTop);
             Place("BanderaPirata", 27.4f, 4f, 0); Place("BanderaPirata", 36.6f, 4f, 180);
             Place("Barril", 27.2f, 1.2f, 0); Place("Caja", 28.4f, 1.0f, 15); Place("Barril", 36.8f, 1.4f, 30); Place("Caja", 35.6f, 1.0f, 70);
-            Place("Canon", 27.6f, 6.6f, 90);
+            Place("Canon", current == MapA ? 27.6f : 36.8f, current == MapA ? 6.6f : 3.4f, 90);
             Place("PosteMuelle", 26.5f, 0.6f, 0); Place("PosteMuelle", 37.5f, 0.6f, 0);
 
             // META: plataforma dorada, arco alto con cartel dorado y cofre gigante.
@@ -255,7 +333,7 @@ namespace RobaColores.Map.Editor
             // Guia direccional: una flecha por tramo, apuntando hacia META (excluye las mitades del cruce).
             foreach (var e in layout.edges)
             {
-                if (e.a == "X" || e.b == "X") continue;
+                if (e.a.StartsWith("X") || e.b.StartsWith("X")) continue;
                 int pi = MapAGeometry.IndexAtLength(e.pts, e.length * 0.5f + 1.05f);
                 var t = MapAGeometry.Tangent(e.pts, pi);
                 var side = new Vector2(-t.y, t.x);
@@ -264,7 +342,11 @@ namespace RobaColores.Map.Editor
                 Place("Flecha", pos.x, pos.y, Mathf.Atan2(-t.y, t.x) * Mathf.Rad2Deg, GroundTop + 0.01f);
             }
 
-            // Escenario
+            current.scenery();   // escenografia propia de cada mapa
+        }
+
+        static void SceneryA()
+        {
             Place("RosaDeLosVientos", 5.5f, 43.5f, 0, GroundTop);
             Animate(Place("Kraken", 20f, 24f, 0, 0.2f), 0.1f, 0.35f, 0f);        // laguna izquierda
             Animate(Place("BarcoPirata", 44f, 24f, 30, 0.25f), 0.07f, 0.3f, 0f); // laguna derecha
@@ -280,6 +362,39 @@ namespace RobaColores.Map.Editor
             Place("Palmera", 56.5f, 4f, 0); Place("Palmera", 58f, 7f, 90); Place("Palmera", 53.5f, 2.5f, 180); Place("Palmera", 51f, 3f, 45);
             Place("Cofre", 55.5f, 6.5f, 30);
             Place("Palmera", 57f, 39f, 0); Place("Barril", 56f, 40.4f, 20);
+        }
+
+        static void SceneryB()
+        {
+            Place("RosaDeLosVientos", 54.5f, 40f, 0, GroundTop);
+            Animate(Place("Kraken", 7f, 25f, 0, 0.2f), 0.1f, 0.35f, 0f);
+            Animate(Place("BarcoPirata", 57f, 24f, 200, 0.25f), 0.07f, 0.3f, 0f);
+            Animate(Place("Remolino", 32f, 24f, 0, 0.43f), 0.02f, 0.4f, 25f);
+            Place("Ancla", 32f, 11f, 160);
+            Place("XTesoro", 4f, 24f, 0, GroundTop);
+            Place("Montana", 6f, 6f, 0);
+            Place("CuevaArco", 8.5f, 13f, 0);
+            Place("Roca", 32f, 37f, 0, GroundTop);
+            Place("Roca", 12f, 2.5f, 20, 0.3f); Place("Roca", 61f, 22f, 70, 0.3f); Place("Roca", 3f, 33f, 40, 0.3f); Place("Roca", 46f, 44f, 10, 0.3f);
+            Place("Palmera", 57.5f, 9f, 0); Place("Palmera", 59f, 12f, 90); Place("Palmera", 55f, 8f, 180); Place("Palmera", 55.5f, 12.5f, 45);
+            Place("Cofre", 57f, 10.5f, 150);
+            Place("Palmera", 8.5f, 38.5f, 0); Place("Palmera", 6.5f, 37f, 120); Place("Barril", 9.5f, 40f, 20);
+        }
+
+        static void SceneryC()
+        {
+            Place("RosaDeLosVientos", 57f, 4f, 0, GroundTop);
+            Animate(Place("Kraken", 32f, 35f, 0, 0.2f), 0.1f, 0.35f, 0f);        // bahia norte
+            Animate(Place("BarcoPirata", 32f, 17.5f, 330, 0.25f), 0.07f, 0.3f, 0f); // bahia sur
+            Animate(Place("Remolino", 5f, 25f, 0, 0.43f), 0.02f, 0.4f, 25f);
+            Place("Ancla", 32f, 11f, 20);
+            Place("XTesoro", 3f, 24f, 0, GroundTop);
+            Place("Montana", 5f, 40f, 0);
+            Place("CuevaArco", 5f, 9f, 0);
+            Place("Roca", 14f, 45f, 20, 0.3f); Place("Roca", 61f, 25f, 70, 0.3f); Place("Roca", 50f, 1.5f, 40, 0.3f); Place("Roca", 18f, 1.5f, 10, 0.3f);
+            Place("Palmera", 59.5f, 38f, 0); Place("Palmera", 61f, 40f, 90); Place("Palmera", 57f, 36.5f, 180); Place("Palmera", 57.5f, 40.5f, 45);
+            Place("Cofre", 59f, 38.5f, 30);
+            Place("Palmera", 59f, 15f, 0); Place("Barril", 58f, 16.2f, 20);
         }
 
         static List<Vector2> IncidentDirections(Layout layout, string node)

@@ -94,6 +94,8 @@ namespace RobaColores.Game.EditorTools
                 content.figures.Add(asset);
             }
 
+            FigureBankBuilder.Import(content);   // el banco de figuras se suma a las 14 de prueba
+
             var pawns = new[]
             {
                 new Pawn { name = "Pirata Rojo", color = Hex("D8363A"), cell = TileRed },

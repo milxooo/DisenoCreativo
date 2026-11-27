@@ -101,7 +101,7 @@ namespace RobaColores.Game.Core
         }
     }
 
-    public enum OutcomeKind { None, WinByFinish, WinByElimination, NoWinner }
+    public enum OutcomeKind { None, WinByFinish, WinByElimination, NoWinner, WinByScore }
 
     public sealed class GameOutcome
     {

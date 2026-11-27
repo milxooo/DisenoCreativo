@@ -21,6 +21,8 @@ namespace RobaColores.Game.Presentation
             public Text notice;
             public float noticeUntil;
             public Button finish;
+            public Text titleText;
+            public string baseName;
             public int selected;          // indice de paleta, o -1 = borrar
             public RectTransform gridArea;
             public GridLayoutGroup gridLayout;
@@ -35,12 +37,15 @@ namespace RobaColores.Game.Presentation
         RectTransform refArea;
         GridLayoutGroup refLayout;
         bool fitted;
+        bool readOnly;                    // modo simultaneo: la pantalla grande solo muestra lo que pintan los telefonos
+        Func<int, string> statusOf;       // texto extra junto al nombre (por ejemplo "sin conexion")
 
-        public static MinigameView Create(Transform canvas, GameSession s, GameContent c, IList<string> names, IList<Color> colors, Action<int> onFinish)
+        public static MinigameView Create(Transform canvas, GameSession s, GameContent c, IList<string> names, IList<Color> colors, Action<int> onFinish, bool readOnly = false, Func<int, string> statusOf = null)
         {
             var go = new GameObject("MinigameView", typeof(RectTransform));
             go.transform.SetParent(canvas, false);
             var view = go.AddComponent<MinigameView>();
+            view.readOnly = readOnly; view.statusOf = statusOf;
             view.Build(s, c, names, colors, onFinish);
             return view;
         }
@@ -71,15 +76,19 @@ namespace RobaColores.Game.Presentation
             UiKit.Place(cat.rectTransform, 0, 1, 0, 1, 230, -70, 830, -22);
             timerText = UiKit.Label(root, "", 70, TextAnchor.MiddleLeft, UiKit.Parchment);
             UiKit.Place(timerText.rectTransform, 0, 1, 0, 1, 230, -170, 530, -80);
-            var hint = UiKit.Label(root, "Clic izquierdo: pintar con el color elegido. Clic derecho (o la X): borrar.\nCualquier jugador puede pulsar TERMINAR: el desafío acaba para todos.", 17, TextAnchor.UpperLeft, UiKit.Parchment);
+            string rule = s.Config.Mode == GameMode.Turnos ? "Es tu turno: tienes " + Mathf.RoundToInt(round.TimeLimit) + " s para esta figura.\nPulsa TERMINAR cuando acabes."
+                : s.Config.Mode == GameMode.Simultaneo ? "Gana el primero que complete la figura." : "Cualquier jugador puede pulsar TERMINAR: el desafío acaba para todos.";
+            var hint = UiKit.Label(root, "Clic izquierdo: pintar con el color elegido. Clic derecho (o la X): borrar.\n" + rule, 17, TextAnchor.UpperLeft, UiKit.Parchment);
             UiKit.Place(hint.rectTransform, 1, 1, 1, 1, -420, -190, -20, -85);
 
             // Un panel por participante, repartidos en el ancho.
             var ids = new List<int>(round.ParticipantIds);
             ids.Sort();
             int n = ids.Count;
+            // Un solo participante (modo por turnos): panel centrado y no a todo el ancho.
+            float span0 = n == 1 ? 0.28f : 0f, span1 = n == 1 ? 0.72f : 1f;
             for (int i = 0; i < n; i++)
-                BuildPanel(ids[i], (float)i / n, (float)(i + 1) / n, names[ids[i]], colors[ids[i]], n >= 5);
+                BuildPanel(ids[i], span0 + (span1 - span0) * i / n, span0 + (span1 - span0) * (i + 1) / n, names[ids[i]], colors[ids[i]], n >= 5);
         }
 
         void BuildPanel(int playerId, float ax0, float ax1, string playerName, Color playerColor, bool compact)
@@ -92,6 +101,7 @@ namespace RobaColores.Game.Presentation
             var header = UiKit.Panel(panel.transform, "Cabecera", playerColor);
             UiKit.Place(header.rectTransform, 0, 1, 1, 1, 0, -40, 0, 0);
             var title = UiKit.Label(header.transform, playerName, compact ? 20 : 26, TextAnchor.MiddleCenter, Color.white);
+            p.titleText = title; p.baseName = playerName;
             UiKit.Stretch(title.rectTransform);
 
             var gridArea = UiKit.Panel(panel.transform, "AreaCuadricula", new Color(0, 0, 0, 0.25f));
@@ -99,7 +109,7 @@ namespace RobaColores.Game.Presentation
             var grid = UiKit.Rect(gridArea.transform, "Cuadricula");
             UiKit.Stretch(grid);
             p.gridArea = grid;
-            p.cells = BuildGrid(grid, p.width, p.height, (cx, cy, paint) => OnCell(p, cx, cy, paint), out p.gridLayout);
+            p.cells = BuildGrid(grid, p.width, p.height, readOnly ? (Action<int, int, bool>)null : (cx, cy, paint) => OnCell(p, cx, cy, paint), out p.gridLayout);
 
             p.notice = UiKit.Label(gridArea.transform, "", 22, TextAnchor.MiddleCenter, UiKit.Gold);
             UiKit.Stretch(p.notice.rectTransform);
@@ -120,6 +130,7 @@ namespace RobaColores.Game.Presentation
                 p.frames[c] = frame.gameObject;
                 var color = index >= 0 ? content.palette.entries[index].color : UiKit.ParchmentDark;
                 var btn = UiKit.MakeButton(paletteRow, index >= 0 ? "" : "X", color, 22, () => Select(p, index));
+                if (readOnly) btn.interactable = false;
                 UiKit.Place((RectTransform)btn.transform, f0, 0, f1, 1, 3, 3, -3, -3);
                 if (index >= 0)
                 {
@@ -133,6 +144,7 @@ namespace RobaColores.Game.Presentation
             p.finish = UiKit.MakeButton(panel.transform, "TERMINAR", UiKit.Wood, compact ? 20 : 26, () => onFinishPressed(playerId));
             UiKit.Place((RectTransform)p.finish.transform, 0, 0, 1, 0, 8, 12, -8, 56);
             p.finish.GetComponent<Image>().color = new Color32(0x9C, 0x2B, 0x2B, 255);
+            if (readOnly) p.finish.gameObject.SetActive(false);
 
             panels.Add(p);
             RefreshCounts(p);
@@ -231,6 +243,19 @@ namespace RobaColores.Game.Presentation
             foreach (var p in panels)
             {
                 float lockLeft = round.LockRemaining(p.playerId);
+                if (readOnly)
+                {
+                    var grid = round.GridOf(p.playerId);
+                    for (int y = 0; y < p.height; y++)
+                        for (int x = 0; x < p.width; x++)
+                        {
+                            var want = CellColor(grid.Get(x, y));
+                            var img = p.cells[y * p.width + x];
+                            if (img.color != want) img.color = want;
+                        }
+                    RefreshCounts(p);
+                    p.titleText.text = p.baseName + (statusOf != null ? statusOf(p.playerId) : "");
+                }
                 if (lockLeft > 0f) { p.notice.text = "PENALIZACIÓN\n" + Mathf.CeilToInt(lockLeft) + " s"; p.noticeUntil = 0f; }
                 else if (p.noticeUntil == 0f && p.notice.text.StartsWith("PENALIZACI")) p.notice.text = "";
                 else if (p.noticeUntil > 0f && Time.unscaledTime > p.noticeUntil) { p.notice.text = ""; p.noticeUntil = 0f; }

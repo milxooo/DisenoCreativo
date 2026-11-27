@@ -11,6 +11,32 @@ Juego de tablero estilo Mario Party sobre el Mapa A: se tira un dado, se avanza 
 
 Menús de prueba (Unity): **Roba Colores > Ejecutar pruebas del núcleo**, **Simular partidas con bots**, **Fase 2 - Generar contenido del juego**, **Fase 2 - Crear escenas Menu y Partida**.
 
+## Modos de juego, mapas y teléfonos
+**Flujo del menú:** JUGAR → **Modo y mapa** → (Por turnos) selección de seis personajes → COMENZAR, o (Simultáneo) sala con QR → COMENZAR. La elección se guarda en `SessionSetup` (`Mode`, `MapIndex`) y `GameController` la lee. El modo `Clasico` (todos dibujan la misma figura con un solo ratón) sigue existiendo en el núcleo como valor por defecto de `GameConfig`: lo usan las pruebas, la simulación con bots y `Partida` abierta sola.
+
+### Modo por turnos (6 jugadores, un dispositivo)
+- Cada turno: dado, movimiento y una **figura individual de 60 s** (`GameSettings.turnSeconds`) solo para quien tiene el turno. No hay robo de filas (no hay oponentes en esa ronda); el inventario sí se consume.
+- El puntaje de cada figura se suma en `PlayerState.TotalScore`.
+- **Llegada a la meta:** el primero que llega abre una *última vuelta*: cada jugador que sigue en carrera juega un turno más (si es descalificado o pierde el turno, no lo juega). Gana, **entre quienes llegaron a la meta**, el de mayor puntaje total; empate: llegó antes. Quien no llega no puede ganar. (Interpretación mía de "gana quien llega a la meta con el mejor puntaje": confírmala.)
+- Eliminación por falta de colores sigue valiendo (gana el último que queda).
+
+### Modo simultáneo (2 a 4 jugadores, cada uno en su teléfono)
+- Misma partida de tablero (dado y bifurcaciones en la pantalla grande, a cargo del anfitrión). Cada minijuego lo juegan todos **a la vez** con la misma figura y 90 s; **gana el primero que deja su cuadrícula exactamente igual**. Quien lo decide es el anfitrión (`RoundBridge`), por el orden en que procesa los mensajes, no el teléfono.
+- Los colores son limitados con la misma lógica (pintar consume, cambiar devuelve, el ganador roba una fila a cada rival). Si nadie completa a tiempo: ronda sin ganador ni robo y sigue el siguiente turno. La partida dura hasta que alguien llega a la meta o quedan eliminados los demás.
+- **Pantalla grande:** figura de referencia, categoría, tiempo, la cuadrícula de cada jugador en vivo (solo lectura), estado de conexión y resultados. **Teléfono:** solo la cuadrícula y la paleta (con las unidades), más un aviso a pantalla completa entre rondas.
+- **Entrada:** el anfitrión abre un servidor propio (`RoomHost` → `LocalWebServer`, puerto 8765 o el siguiente libre) y muestra un QR con `http://IP-local:puerto/`. El teléfono abre esa dirección en el navegador (**no instala nada**). Asientos 1 a 4 por orden de llegada; el quinto recibe "Sala llena". Si alguien sale de la sala de espera, los demás suben un puesto. Una vez empezada la partida nadie nuevo entra.
+- **Desconexión:** el asiento se guarda **30 s** (`Room.GraceSeconds`); el teléfono se reconecta solo con su token (recarga la página o vuelve de otra app) y recupera su cuadrícula. Pasado el plazo queda descalificado (`GameSession.Forfeit`).
+- **Requisitos y límites:** todos en la misma red Wi-Fi (los Wi-Fi de colegios o universidades que aíslan a los clientes no sirven: usa el punto de acceso del celular o del PC); Windows pide permitir el cortafuegos la primera vez; el PC anfitrión debe seguir abierto; sin HTTPS el navegador no deja mantener la pantalla encendida, así que si el teléfono la apaga se desconecta y se reconecta al volver. No hay seguridad más allá de estar en la misma red.
+
+### Mapas
+Tres mapas, elegibles antes de iniciar (`GameContent.maps`, un `MapDefinition` por mapa en `Data/Mapas`): **A** Cruce de las Islas (dos carriles y un cruce en X), **B** La Cadena (dos cruces en X seguidos, 18 rutas), **C** El Gran Rombo (carriles largos y un cruce central). Todos miden **32 casillas** de INICIO a META por cualquier ruta (se mide en casillas, porque el dado mueve casillas). En unidades del mapa las rutas de cada mapa son iguales (0 %) y entre mapas difieren menos del 2 % (A 67.86, B 67.20, C 68.07). Verificación automática: `RouteVerifier` (núcleo), `Map/Tests/Editor/MapRouteTests.cs` y el registro de mapas (`Roba Colores > Registrar mapas en el contenido`), que se niega a registrar un mapa con rutas desiguales. El mapa A no se tocó; B y C se generan con `Roba Colores > Fase 3 - Generar Mapa B/C`.
+
+### Banco de figuras
+63 figuras (3 por categoría y dificultad: fácil 8x8, intermedio de 10 de ancho, difícil 12x12). Fuente: `Editor/FigureBank.txt` (texto, una figura por bloque); se importa con `Roba Colores > Generar banco de figuras` y se comprueba con `Verificar banco de figuras`. En los modos nuevos una figura nunca se entrega dos veces seguidas (`FigureCatalog.PickAvoiding`; prefiere además no repetir las últimas 6).
+
+### Probar sin teléfonos
+`Editor/PhoneSimulator.cs` conecta teléfonos simulados a la sala (mismo protocolo que la página). Las pruebas `NetTests` levantan un servidor real en localhost y usan clientes WebSocket de .NET.
+
 ## Arquitectura
 | Capa | Carpeta | Contenido |
 |---|---|---|
@@ -18,7 +44,8 @@ Menús de prueba (Unity): **Roba Colores > Ejecutar pruebas del núcleo**, **Sim
 | Datos | `Unity/Data/` | ScriptableObjects: `GameContent`, `GameSettingsAsset`, `PaletteAsset`, `FigureAsset`, `CharacterAsset`; `SessionSetup` (menú → partida) |
 | Presentación | `Unity/Runtime/` | `GameController` (partida), `MinigameView`, `MenuController`, `UiKit` (uGUI por código), `GameText` |
 | Mapa | `Assets/Map/Scripts/` | `PathTile` (conexiones hacia adelante), `MapBoard` (construye el `BoardGraph`) |
-| Pruebas | `Tests/EditMode/`, `Editor/` | 42 pruebas NUnit, simulación con bots, generadores de contenido y escenas |
+| Red | `Net/` (`RobaColores.Game.Net`, sin Unity) | `LocalWebServer` (HTTP + WebSocket), `Room`, `RoundBridge`, `QrCode`, `MiniJson`; la página del teléfono está en `StreamingAssets/phone/index.html` |
+| Pruebas | `Tests/EditMode/`, `Editor/` | 88 pruebas NUnit (núcleo, modos, red y mapas), simulación con bots, generadores de contenido y escenas |
 
 El núcleo no depende de Unity, de escenas ni de la red: se maneja con métodos y eventos (`GameSession.Event`), así que sirve igual para un solo dispositivo o para multijugador en red.
 
@@ -73,6 +100,6 @@ El núcleo no depende de Unity, de escenas ni de la red: se maneja con métodos 
 2. Pesos de la fórmula de puntuación (propuesta 1 / 1 / 0.5).
 3. Paleta de dibujo de 8 colores y dificultad por progreso del mapa.
 4. Equilibrio: con 200 unidades por color y figuras de 25-40 píxeles de un mismo color, un jugador puede quedarse sin un color en unos 8 minijuegos. En las simulaciones casi nadie llega a descalificarse antes de la meta; ajusta `initialUnitsPerColor` o el tamaño de las figuras según lo que busques.
-5. **Multijugador sin decidir:** el núcleo no asume dispositivo. Para un solo dispositivo falta decidir cómo se turnan o comparten ratón y teclado en el minijuego (hoy todos dibujan con el mismo ratón). Para red habría que definir quién tiene autoridad sobre los dados y el temporizador y enviar solo órdenes y eventos. No hay red implementada.
+5. **Multijugador:** resuelto para el modo simultáneo (ver arriba). En el modo por turnos todos comparten el ratón del anfitrión. Pendiente: servidor en internet (opción descartada por ahora) y sonidos.
 6. Menú: solo se reproduce la estructura del boceto (título, JUGAR/OPCIONES/PERSONALIZAR/SALIDA, pergamino); no están el pirata, el kraken ni el papel quemado. OPCIONES es de solo lectura y PERSONALIZAR muestra los personajes. No hay mockups de la selección de personajes ni del minijuego.
 7. Se modificó `ProjectSettings/EditorBuildSettings.asset` (Build Settings: Menu y Partida) para poder cargar escenas por nombre.

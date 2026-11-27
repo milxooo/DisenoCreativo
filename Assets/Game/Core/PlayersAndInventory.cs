@@ -59,12 +59,15 @@ namespace RobaColores.Game.Core
         public bool Disqualified;
         public bool SkipNextTurn;          // turno perdido pendiente (se consume al empezar su siguiente turno)
         public float PendingTimePenalty;   // segundos de bloqueo al inicio del siguiente minijuego en el que participe
+        public double TotalScore;          // modo Turnos: suma de los puntajes de sus figuras
+        public bool Finished;              // modo Turnos: ya llego a la meta
+        public int FinishOrder;            // modo Turnos: orden de llegada (1 = primero)
         public bool IsActive { get { return !Disqualified; } }
     }
 
     public enum PaintResult { Ok, NoChange, Finished, Locked, OutOfBounds, NoUnits, InvalidColor, NotParticipant }
 
-    public enum FinishReason { None, Timeout, PlayerPressed }
+    public enum FinishReason { None, Timeout, PlayerPressed, Completed }
 
     // Un minijuego en curso. Hay UN unico temporizador y UN unico evento de fin para todos los participantes.
     public sealed class MinigameRound
@@ -81,6 +84,8 @@ namespace RobaColores.Game.Core
         public bool Finished { get; private set; }
         public FinishReason Reason { get; private set; }
         public int FinishedByPlayerId { get; private set; }
+        // Modo simultaneo: el minijuego termina en cuanto un participante deja su cuadricula exactamente igual a la figura.
+        public bool EndOnCompletion { get; set; }
 
         public MinigameRound(FigureDefinition figure, Category category, IEnumerable<PlayerState> participants, float timeLimit, int paletteSize)
         {
@@ -139,6 +144,7 @@ namespace RobaColores.Game.Core
             if (!inv.TryTake(color, 1)) return PaintResult.NoUnits;
             if (old >= 0) inv.Add(old, 1);
             grid.SetInternal(x, y, color);
+            if (EndOnCompletion && IsComplete(playerId)) Finish(FinishReason.Completed, playerId);
             return PaintResult.Ok;
         }
 
@@ -153,7 +159,19 @@ namespace RobaColores.Game.Core
             if (old < 0) return PaintResult.NoChange;
             players[playerId].Inventory.Add(old, 1);
             grid.SetInternal(x, y, PixelGrid.Empty);
+            if (EndOnCompletion && IsComplete(playerId)) Finish(FinishReason.Completed, playerId);
             return PaintResult.Ok;
+        }
+
+        // La cuadricula del jugador coincide exactamente con la figura (colores y celdas vacias).
+        public bool IsComplete(int playerId)
+        {
+            PixelGrid grid;
+            if (!grids.TryGetValue(playerId, out grid)) return false;
+            for (int y = 0; y < Figure.Height; y++)
+                for (int x = 0; x < Figure.Width; x++)
+                    if (grid.Get(x, y) != Figure.CellAt(x, y)) return false;
+            return true;
         }
 
         public Dictionary<int, EvaluationResult> Evaluate(ScoreWeights weights)

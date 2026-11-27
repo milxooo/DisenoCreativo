@@ -12,6 +12,10 @@ namespace RobaColores.Game.Core
 
     public enum MoveFaceKind { Advance, LoseTurn, TimePenalty }
 
+    // Clasico: comportamiento original (todos dibujan la misma figura, gana el mejor puntaje). Es el valor por defecto del nucleo
+    // para que pruebas y simulaciones sigan igual. Turnos y Simultaneo son los dos modos que ofrece el menu.
+    public enum GameMode { Clasico, Turnos, Simultaneo }
+
     // Una cara del dado de movimiento: avanzar N casillas o un castigo.
     public struct MoveFace
     {
@@ -35,6 +39,9 @@ namespace RobaColores.Game.Core
     {
         public int MinPlayers = 2;
         public int MaxPlayers = 6;
+        public GameMode Mode = GameMode.Clasico;
+        // Modo Turnos: duracion de la figura individual de cada turno.
+        public float TurnSeconds = 60f;
         // Provisional: si es false, cada jugador debe tener un personaje distinto. Regla configurable (aun sin decidir).
         public bool AllowRepeatedCharacters = false;
         public int InitialUnitsPerColor = 200;

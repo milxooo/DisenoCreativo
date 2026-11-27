@@ -17,6 +17,7 @@ namespace RobaColores.Game.Core
     {
         OrderDetermined, TurnStarted, TurnSkipped, MoveRolled, TimePenaltyApplied, PathChoiceRequired, PlayerMoved,
         MinigameStarted, MinigameFinished, RowSelectionRequired, RewardsApplied, NoWinnerInMinigame, PlayerDisqualified, GameOver,
+        PlayerFinished,   // modo Turnos: un jugador llego a la meta (A = orden de llegada)
     }
 
     public sealed class GameEvent
@@ -48,6 +49,9 @@ namespace RobaColores.Game.Core
         int pendingSteps;
         List<int> winnersOfRound = new List<int>();
         Dictionary<int, EvaluationResult> lastEvaluation;
+        readonly List<string> recentFigures = new List<string>();   // modos Turnos y Simultaneo: ultimas figuras entregadas
+        readonly HashSet<int> lastLap = new HashSet<int>();         // modo Turnos: jugadores que aun deben jugar su ultimo turno
+        int finishCount;
 
         public event Action<GameEvent> Event;
 
@@ -124,11 +128,19 @@ namespace RobaColores.Game.Core
             for (int guard = 0; guard < players.Count * 3; guard++)
             {
                 var p = CurrentPlayer;
-                if (p.Disqualified) { currentIndex = (currentIndex + 1) % turnOrder.Count; continue; }
+                if (p.Disqualified || p.Finished)
+                {
+                    lastLap.Remove(p.Id);
+                    if (TryFinishByScore()) return;
+                    currentIndex = (currentIndex + 1) % turnOrder.Count;
+                    continue;
+                }
                 if (p.SkipNextTurn)
                 {
                     p.SkipNextTurn = false;   // el turno perdido se consume aqui, al empezar su turno
                     Emit(new GameEvent { Type = GameEventType.TurnSkipped, PlayerId = p.Id });
+                    lastLap.Remove(p.Id);
+                    if (TryFinishByScore()) return;
                     currentIndex = (currentIndex + 1) % turnOrder.Count;
                     continue;
                 }
@@ -141,6 +153,9 @@ namespace RobaColores.Game.Core
 
         void EndTurn()
         {
+            var ending = CurrentPlayer;
+            if (ending != null) lastLap.Remove(ending.Id);
+            if (TryFinishByScore()) return;
             currentIndex = (currentIndex + 1) % turnOrder.Count;
             BeginTurn();
         }
@@ -219,6 +234,12 @@ namespace RobaColores.Game.Core
         {
             var p = CurrentPlayer;
             var tile = Board.Get(p.TileId);
+            if (tile.IsFinish && Config.Mode == GameMode.Turnos)
+            {
+                RegisterFinish(p);
+                EndTurn();
+                return;
+            }
             if (tile.IsFinish)
             {
                 Outcome = new GameOutcome { Kind = OutcomeKind.WinByFinish, WinnerId = p.Id };
@@ -235,10 +256,21 @@ namespace RobaColores.Game.Core
         void StartMinigame(BoardTile tile)
         {
             var category = Config.CategoryByColor[tile.Color];
-            var figure = Catalog.Pick(category, tile.Difficulty, rng);
+            bool classic = Config.Mode == GameMode.Clasico;
+            FigureDefinition figure;
+            if (classic) figure = Catalog.Pick(category, tile.Difficulty, rng);
+            else
+            {
+                figure = Catalog.PickAvoiding(category, tile.Difficulty, recentFigures, rng);   // nunca la misma figura dos veces seguidas
+                recentFigures.Add(figure.Id);
+                if (recentFigures.Count > 6) recentFigures.RemoveAt(0);
+            }
             var participants = new List<PlayerState>();
-            foreach (var p in players) if (p.IsActive) participants.Add(p);
-            Round = new MinigameRound(figure, category, participants, Config.MinigameSeconds, Config.PaletteSize);
+            if (Config.Mode == GameMode.Turnos) participants.Add(CurrentPlayer);   // figura individual: solo juega quien tiene el turno
+            else foreach (var p in players) if (p.IsActive) participants.Add(p);
+            float seconds = Config.Mode == GameMode.Turnos ? Config.TurnSeconds : Config.MinigameSeconds;
+            Round = new MinigameRound(figure, category, participants, seconds, Config.PaletteSize);
+            Round.EndOnCompletion = Config.Mode == GameMode.Simultaneo;
             Phase = GamePhase.MinigameRunning;
             Emit(new GameEvent { Type = GameEventType.MinigameStarted, PlayerId = CurrentPlayer.Id, A = (int)category, Text = figure.Id });
         }
@@ -263,12 +295,22 @@ namespace RobaColores.Game.Core
             lastEvaluation = Round.Evaluate(Config.Score);
             Emit(new GameEvent { Type = GameEventType.MinigameFinished, PlayerId = Round.FinishedByPlayerId, A = (int)Round.Reason });
 
-            double best = double.MinValue;
-            foreach (var kv in lastEvaluation) if (kv.Value.Score > best) best = kv.Value.Score;
             winnersOfRound = new List<int>();
-            if (best >= Config.MinWinningScore)
-                foreach (var kv in lastEvaluation) if (Math.Abs(kv.Value.Score - best) < 1e-9) winnersOfRound.Add(kv.Key);
-            winnersOfRound.Sort();   // sin desempate por orden de finalizacion
+            if (Config.Mode == GameMode.Simultaneo)
+            {
+                // Gana quien completo la figura primero (el orden lo decide quien procesa las ordenes, no el cliente). Si nadie, nadie.
+                if (Round.Reason == FinishReason.Completed) winnersOfRound.Add(Round.FinishedByPlayerId);
+            }
+            else
+            {
+                if (Config.Mode == GameMode.Turnos)
+                    foreach (var kv in lastEvaluation) playersById[kv.Key].TotalScore += kv.Value.Score;
+                double best = double.MinValue;
+                foreach (var kv in lastEvaluation) if (kv.Value.Score > best) best = kv.Value.Score;
+                if (best >= Config.MinWinningScore)
+                    foreach (var kv in lastEvaluation) if (Math.Abs(kv.Value.Score - best) < 1e-9) winnersOfRound.Add(kv.Key);
+                winnersOfRound.Sort();   // sin desempate por orden de finalizacion
+            }
 
             if (winnersOfRound.Count == 0) Emit(new GameEvent { Type = GameEventType.NoWinnerInMinigame });
             if (winnersOfRound.Count == 0 || RowRobbery.Opponents(winnersOfRound, Round).Count == 0)
@@ -309,6 +351,54 @@ namespace RobaColores.Game.Core
             Phase = GamePhase.GameOver;
             Emit(new GameEvent { Type = GameEventType.GameOver, PlayerId = outcome.WinnerId, A = (int)outcome.Kind });
             return true;
+        }
+
+        // ---------------- Modo Turnos: llegada a la meta ----------------
+
+        // El primero en llegar abre la "ultima vuelta": cada jugador que sigue en carrera juega un turno mas.
+        // Gana, entre quienes llegaron a la meta, el de mayor puntaje total de figuras (empate: llego antes).
+        void RegisterFinish(PlayerState p)
+        {
+            p.Finished = true;
+            p.FinishOrder = ++finishCount;
+            Emit(new GameEvent { Type = GameEventType.PlayerFinished, PlayerId = p.Id, A = p.FinishOrder });
+            if (finishCount == 1)
+                foreach (var other in players) if (other.IsActive && !other.Finished) lastLap.Add(other.Id);
+        }
+
+        bool TryFinishByScore()
+        {
+            if (Config.Mode != GameMode.Turnos || finishCount == 0 || lastLap.Count > 0 || Phase == GamePhase.GameOver) return false;
+            PlayerState best = null;
+            foreach (var p in players)
+            {
+                if (!p.Finished) continue;
+                if (best == null || p.TotalScore > best.TotalScore + 1e-9 || (Math.Abs(p.TotalScore - best.TotalScore) < 1e-9 && p.FinishOrder < best.FinishOrder)) best = p;
+            }
+            Outcome = new GameOutcome { Kind = OutcomeKind.WinByScore, WinnerId = best.Id };
+            Phase = GamePhase.GameOver;
+            Emit(new GameEvent { Type = GameEventType.GameOver, PlayerId = best.Id, A = (int)OutcomeKind.WinByScore });
+            return true;
+        }
+
+        // ---------------- Abandono (desconexion definitiva) ----------------
+
+        // Un jugador que se va queda fuera como un descalificado. Si era su turno, el turno pasa al siguiente.
+        public void Forfeit(int playerId)
+        {
+            PlayerState p;
+            if (!playersById.TryGetValue(playerId, out p) || p.Disqualified || Phase == GamePhase.Setup || Phase == GamePhase.GameOver) return;
+            p.Disqualified = true;
+            Emit(new GameEvent { Type = GameEventType.PlayerDisqualified, PlayerId = p.Id });
+            if (Phase == GamePhase.MinigameRunning || Phase == GamePhase.AwaitingRowSelection) return;   // la ronda sigue; se resuelve al terminar
+            if (CheckEliminationAndMaybeEnd()) return;
+            if (CurrentPlayer != null && CurrentPlayer.Id == playerId)
+            {
+                PathOptions = new List<int>();
+                pendingSteps = 0;
+                Phase = GamePhase.AwaitingMoveRoll;
+                EndTurn();
+            }
         }
 
         // ---------------- Utilidades ----------------

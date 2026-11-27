@@ -7,6 +7,7 @@ using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 using RobaColores.Game.Core;
+using RobaColores.Game.Net;
 using RobaColores.Map;
 
 namespace RobaColores.Game.Presentation
@@ -25,6 +26,11 @@ namespace RobaColores.Game.Presentation
         bool autopilotLingered;
         float minigameStartedAt;
         GameSession session;
+        RoomHost host;                 // modo simultaneo: la sala con los telefonos
+        RoundBridge bridge;
+        bool roundEndSent, gameOverSent, refreshPending;
+        string lastWaitSent = "";
+        float hudTimer;
         MapBoard board;
         Canvas canvas;
 
@@ -63,12 +69,32 @@ namespace RobaColores.Game.Presentation
                 SceneManager.LoadScene("Menu");
                 return;
             }
+            if (SessionSetup.HasSelection && SessionSetup.Mode == GameMode.Simultaneo)
+            {
+                host = RoomHost.Instance;
+                if (host == null || host.Room == null) { enabled = false; SceneManager.LoadScene("Menu"); return; }   // sin sala no hay partida simultanea
+            }
             UiKit.Font = content.uiFont;
+            LoadSelectedMap();
             board = FindFirstObjectByType<MapBoard>();
             if (board == null) { Debug.LogError("No hay MapBoard en la escena."); enabled = false; return; }
             UiKit.EnsureEventSystem();
             canvas = UiKit.CreateCanvas("GameCanvas", 10);
             BuildHud();
+        }
+
+        // El mapa lo elige el dueno de la sala en el menu. La escena Partida trae uno por defecto: se sustituye por el elegido.
+        void LoadSelectedMap()
+        {
+            if (content.maps.Count == 0) return;
+            var def = content.maps[Mathf.Clamp(SessionSetup.MapIndex, 0, content.maps.Count - 1)];
+            if (def == null || def.prefab == null) return;
+            foreach (var old in FindObjectsByType<MapBoard>(FindObjectsSortMode.None))
+            {
+                old.gameObject.SetActive(false);   // desactivado ya: su camara y su luz no deben convivir con las del mapa nuevo
+                Destroy(old.gameObject);
+            }
+            Instantiate(def.prefab).name = def.prefab.name;
         }
 
         void Start()
@@ -80,6 +106,9 @@ namespace RobaColores.Game.Presentation
                 for (int i = 0; i < content.settings.maxPlayers; i++) setup.Add(new PlayerSetup { number = i + 1, characterIndex = i % content.characters.Count, name = "Jugador " + (i + 1) });
             var config = content.BuildConfig();
             if (!SessionSetup.HasSelection) config.AllowRepeatedCharacters = true;   // solo para pruebas sin menu
+            // Con la seleccion del menu se usa el modo elegido; abierta sola (pruebas) la escena conserva el modo clasico.
+            config.Mode = SessionSetup.HasSelection ? SessionSetup.Mode : GameMode.Clasico;
+            if (config.Mode == GameMode.Simultaneo) { config.MinPlayers = 2; config.MaxPlayers = 4; }
             session = new GameSession(config, board.BuildGraph(), content.BuildCatalog(), new SystemRandomSource());
             session.Event += OnEvent;
             for (int i = 0; i < setup.Count; i++)
@@ -97,8 +126,17 @@ namespace RobaColores.Game.Presentation
             }
             int rows = session.Players.Count;
             UiKit.Place(hudPanel.rectTransform, 0, 1, 0, 1, 8, -(24 + 32 * rows), 528, -8);
+            if (host != null)
+            {
+                var hex = new List<string>();
+                foreach (var e in content.palette.entries) hex.Add("#" + ColorUtility.ToHtmlStringRGB(e.color));
+                bridge = new RoundBridge(host.Room, session, hex);
+            }
             session.StartGame();
             foreach (var p in session.Players) pawns[p.Id].position = PawnPosition(p.Id, p.TileId);
+            if (host != null)
+                foreach (var seat in host.Room.Seats)
+                    if (seat.TimedOut) { session.Forfeit(seat.Number - 1); bridge.Out(seat.Number - 1); }   // "jugar de nuevo": quien ya se habia ido sigue fuera
             StartCoroutine(Settle());
         }
 
@@ -118,8 +156,30 @@ namespace RobaColores.Game.Presentation
 
         void OnFinishPressed(int playerId) { Act(() => session.PressFinish(playerId)); }
 
+        // Mensajes de los telefonos: se atienden siempre, incluso mientras se anima un peon.
+        void PumpRoom()
+        {
+            var events = host.Pump(Time.deltaTime);
+            foreach (var e in events)
+                if (e.Type == RoomEventType.TimedOut && session.Phase != GamePhase.GameOver)
+                {
+                    try { session.Forfeit(e.Seat - 1); bridge.Out(e.Seat - 1); }
+                    catch (Exception ex) { Debug.LogException(ex); }
+                    refreshPending = true;
+                }
+            bridge.Handle(events);
+            bridge.Tick(Time.deltaTime);
+        }
+
         void Update()
         {
+            if (session != null && bridge != null)
+            {
+                PumpRoom();
+                hudTimer += Time.unscaledDeltaTime;
+                if (hudTimer >= 1f && !busy) { hudTimer = 0f; UpdateHud(); }   // cuenta atras de reconexion junto al nombre
+            }
+            if (refreshPending && !busy && session != null) { refreshPending = false; StartCoroutine(Settle()); }
             if (session == null || busy) return;
             if (autopilot) AutopilotStep();
             if (session.Phase == GamePhase.MinigameRunning)
@@ -174,6 +234,7 @@ namespace RobaColores.Game.Presentation
         void OnEvent(GameEvent e)
         {
             if (e.Type == GameEventType.PlayerMoved) { moves.Enqueue(e); return; }
+            if (e.Type == GameEventType.MinigameStarted && bridge != null) { roundEndSent = false; lastWaitSent = ""; bridge.BeginRound(); }
             if (e.Type == GameEventType.MinigameFinished) pendingResults = true;
             if (e.Type == GameEventType.MoveRolled)
                 lastRoll = names[e.PlayerId] + " " + GameText.FaceText(new MoveFace((MoveFaceKind)e.A, e.B)) + ".";
@@ -191,7 +252,10 @@ namespace RobaColores.Game.Presentation
                 case GameEventType.MinigameStarted:
                     return "Minijuego de " + GameText.CategoryName((Category)e.A) + ".";
                 case GameEventType.MinigameFinished:
-                    return e.A == (int)FinishReason.Timeout ? "Se acabó el tiempo." : names[e.PlayerId] + " terminó el desafío.";
+                    if (e.A == (int)FinishReason.Timeout) return "Se acabó el tiempo.";
+                    if (e.A == (int)FinishReason.Completed) return names[e.PlayerId] + " completó la figura primero.";
+                    return names[e.PlayerId] + " terminó el desafío.";
+                case GameEventType.PlayerFinished: return names[e.PlayerId] + " llegó a la meta (puesto " + e.A + ").";
                 case GameEventType.NoWinnerInMinigame: return "Nadie puntuó: no hay robo.";
                 case GameEventType.RewardsApplied: return "Filas robadas: " + e.A + ".";
                 case GameEventType.PlayerDisqualified: return names[e.PlayerId] + " queda descalificado.";
@@ -264,6 +328,7 @@ namespace RobaColores.Game.Presentation
         {
             if (session == null) return;
             UpdateHud();
+            AnnounceToPhones();
             UiKit.Clear(modalLayer);
             UiKit.Clear(pathPanel);
             ClearMarkers();
@@ -289,7 +354,7 @@ namespace RobaColores.Game.Presentation
                 case GamePhase.MinigameRunning:
                     if (minigame == null)
                     {
-                        minigame = MinigameView.Create(canvas.transform, session, content, names, colors, OnFinishPressed);
+                        minigame = MinigameView.Create(canvas.transform, session, content, names, colors, OnFinishPressed, bridge != null, SeatStatus);
                         minigameStartedAt = Time.time;
                     }
                     break;
@@ -299,6 +364,32 @@ namespace RobaColores.Game.Presentation
             }
         }
 
+        // Texto de conexion junto al jugador (modo simultaneo).
+        string SeatStatus(int playerId)
+        {
+            if (host == null || host.Room == null) return "";
+            var seat = host.Room.SeatNumber(playerId + 1);
+            if (seat == null) return "";
+            if (seat.TimedOut) return "  (fuera)";
+            if (!seat.Connected) return "  (sin conexión: " + Mathf.CeilToInt(Mathf.Max(0f, host.Room.GraceSeconds - seat.AwayFor)) + " s)";
+            return "";
+        }
+
+        // Que ven los telefonos cuando no hay minijuego: de quien es el turno y que se hace en la pantalla grande.
+        void AnnounceToPhones()
+        {
+            if (bridge == null) return;
+            string who = session.CurrentPlayer != null ? session.CurrentPlayer.Name : "";
+            string text = null;
+            switch (session.Phase)
+            {
+                case GamePhase.AwaitingMoveRoll: text = "Turno de " + who + ". Se tira el dado en la pantalla grande."; break;
+                case GamePhase.AwaitingPathChoice: text = who + " elige su camino en la pantalla grande."; break;
+                case GamePhase.AwaitingRowSelection: text = "El ganador elige qué filas roba."; break;
+            }
+            if (text != null && text != lastWaitSent) { lastWaitSent = text; bridge.Waiting(text); }
+        }
+
         void UpdateHud()
         {
             var sb = new StringBuilder();
@@ -306,8 +397,10 @@ namespace RobaColores.Game.Presentation
             {
                 string hex = ColorUtility.ToHtmlStringRGB(colors[p.Id]);
                 bool current = session.Phase != GamePhase.GameOver && session.CurrentPlayer != null && session.CurrentPlayer.Id == p.Id;
-                string status = p.Disqualified ? " DESCALIFICADO" : p.SkipNextTurn ? " (pierde turno)" : p.PendingTimePenalty > 0f ? " (penalización)" : "";
-                sb.AppendLine((current ? "> " : "   ") + "<color=#" + hex + ">" + p.Name + "</color> " + characterNames[p.Id] + "  " + p.Inventory.Total + " u." + status);
+                string status = p.Disqualified ? " DESCALIFICADO" : p.Finished ? " (en la meta)" : p.SkipNextTurn ? " (pierde turno)" : p.PendingTimePenalty > 0f ? " (penalización)" : "";
+                status += SeatStatus(p.Id);
+                string score = session.Config.Mode == GameMode.Turnos ? "  " + p.TotalScore.ToString("0") + " pts" : "";
+                sb.AppendLine((current ? "> " : "   ") + "<color=#" + hex + ">" + p.Name + "</color> " + characterNames[p.Id] + "  " + p.Inventory.Total + " u." + score + status);
             }
             playersText.text = sb.ToString();
             logText.text = string.Join("\n", log.ToArray()) + (lastRoll.Length > 0 && session.Phase == GamePhase.AwaitingMoveRoll ? "" : "");
@@ -381,6 +474,7 @@ namespace RobaColores.Game.Presentation
 
         void ShowResults()
         {
+            if (bridge != null && !roundEndSent) { roundEndSent = true; bridge.EndRound(); }
             var box = Modal("Resultados del minijuego", 860, 520);
             var sb = new StringBuilder();
             var ev = session.LastEvaluation;
@@ -391,7 +485,18 @@ namespace RobaColores.Game.Presentation
                 sb.AppendLine(names[id] + ":  " + r.Score.ToString("0.0") + " pts   (" + r.Correct + " correctos, " + r.Wrong + " errores, " + r.Missing + " sin pintar)");
             }
             sb.AppendLine();
-            if (session.RoundWinners.Count == 0) sb.AppendLine("Nadie puntuó: no hay ganador ni robo.");
+            var mode = session.Config.Mode;
+            if (mode == GameMode.Turnos)
+            {
+                var pid = ids[0];
+                sb.AppendLine("Puntaje total de " + names[pid] + ": " + session.GetPlayer(pid).TotalScore.ToString("0.0") + " pts");
+            }
+            else if (mode == GameMode.Simultaneo)
+            {
+                if (session.RoundWinners.Count == 0) sb.AppendLine("Nadie completó la figura a tiempo: no hay ganador ni robo.");
+                else sb.AppendLine(names[session.RoundWinners[0]] + " completó la figura primero y gana la ronda.");
+            }
+            else if (session.RoundWinners.Count == 0) sb.AppendLine("Nadie puntuó: no hay ganador ni robo.");
             else
             {
                 var w = new List<string>();
@@ -475,10 +580,23 @@ namespace RobaColores.Game.Presentation
 
         void ShowGameOver()
         {
-            var box = Modal("Fin de la partida", 700, 380);
+            if (bridge != null && !gameOverSent)
+            {
+                gameOverSent = true;
+                var oc = session.Outcome;
+                bridge.GameOver(oc.Kind == OutcomeKind.NoWinner ? -1 : oc.WinnerId);
+            }
+            var box = Modal("Fin de la partida", 760, session.Outcome.Kind == OutcomeKind.WinByScore ? 560 : 380);
             string message;
             var o = session.Outcome;
-            if (o.Kind == OutcomeKind.WinByFinish) message = names[o.WinnerId] + " llegó a la meta y gana la partida.";
+            if (o.Kind == OutcomeKind.WinByScore)
+            {
+                var sbw = new StringBuilder(names[o.WinnerId] + " gana: llegó a la meta con el mejor puntaje (" + session.GetPlayer(o.WinnerId).TotalScore.ToString("0.0") + " pts).\n");
+                foreach (var pl in session.Players)
+                    sbw.AppendLine(pl.Name + ": " + pl.TotalScore.ToString("0.0") + " pts" + (pl.Finished ? " (meta, puesto " + pl.FinishOrder + ")" : " (no llegó)"));
+                message = sbw.ToString();
+            }
+            else if (o.Kind == OutcomeKind.WinByFinish) message = names[o.WinnerId] + " llegó a la meta y gana la partida.";
             else if (o.Kind == OutcomeKind.WinByElimination) message = names[o.WinnerId] + " gana: todos los demás quedaron descalificados.";
             else message = "Todos quedaron descalificados a la vez.\nPartida sin ganador.";
             var text = UiKit.Label(box, message, 30, TextAnchor.MiddleCenter, UiKit.Ink);
