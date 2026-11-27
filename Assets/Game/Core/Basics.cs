@@ -12,6 +12,11 @@ namespace RobaColores.Game.Core
 
     public enum MoveFaceKind { Advance, LoseTurn, TimePenalty }
 
+    // Dos formas de jugar el mismo tablero:
+    // - Por turnos: un jugador a la vez; cada uno recibe una figura distinta de la misma categoria/dificultad.
+    // - Simultaneo: hasta cuatro jugadores (por telefono) pintan la MISMA figura; gana quien termina primero.
+    public enum GameMode { TurnBased, Simultaneous }
+
     // Una cara del dado de movimiento: avanzar N casillas o un castigo.
     public struct MoveFace
     {
@@ -35,10 +40,13 @@ namespace RobaColores.Game.Core
     {
         public int MinPlayers = 2;
         public int MaxPlayers = 6;
+        public GameMode Mode = GameMode.TurnBased;
+        // El modo simultaneo se juega con telefonos y un maximo de cuatro jugadores (estilo Kahoot).
+        public int MaxSimultaneousPlayers = 4;
         // Provisional: si es false, cada jugador debe tener un personaje distinto. Regla configurable (aun sin decidir).
         public bool AllowRepeatedCharacters = false;
         public int InitialUnitsPerColor = 200;
-        public float MinigameSeconds = 90f;
+        public float MinigameSeconds = 30f;
         // PENDIENTE de confirmar: segundos que la cuadricula del jugador queda bloqueada al inicio del siguiente minijuego.
         public float TimePenaltySeconds = 10f;
         public int PaletteSize = 8;

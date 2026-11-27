@@ -18,20 +18,20 @@ MonoBehaviour:
   difficulty: 1
   rows: '..........
 
-    ..KKKKKK..
+    ..........
 
-    .KWWWWWWK.
+    ...KKKKK..
 
-    KWWBBBBWWK
+    ..KWWWWWK.
 
-    KWBBKKBBWK
+    KKWWBBBWWK
 
-    KWBBKKBBWK
+    KKWBKKKBWK
 
-    KWWBBBBWWK
+    KKWBKKKBWK
 
-    .KWWWWWWK.
+    KKWWBBBWWK
 
-    ..KKKKKK..
+    ..KWWWWWK.
 
-    ..........'
+    ...KKKKK..'

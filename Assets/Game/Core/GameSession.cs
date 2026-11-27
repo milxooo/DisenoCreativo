@@ -17,7 +17,7 @@ namespace RobaColores.Game.Core
     public enum GameEventType
     {
         OrderRollStarted, OrderRollCompleted, OrderDetermined, TurnStarted, TurnSkipped, MoveRolled, TimePenaltyApplied, PathChoiceRequired, PlayerMoved,
-        MinigameStarted, MinigameFinished, RowSelectionRequired, RewardsApplied, NoWinnerInMinigame, PlayerDisqualified, GameOver,
+        MinigameStarted, MinigameFinished, EmptyMinigamePenalty, RowSelectionRequired, RewardsApplied, NoWinnerInMinigame, PlayerDisqualified, GameOver,
     }
 
     public sealed class GameEvent
@@ -50,11 +50,16 @@ namespace RobaColores.Game.Core
         int orderRollIndex;
         int currentIndex;
         int pendingSteps;
+        int rollOriginTileId = -1;          // casilla desde la que se tiró el dado que originó el reto
+        int minigameTriggerPlayerId = -1;   // quien tiró ese dado
+        int minigameReturnTileId = -1;      // casilla a la que retrocede si entrega en blanco
         List<int> winnersOfRound = new List<int>();
         Dictionary<int, EvaluationResult> lastEvaluation;
+        ChallengeDeck challengeDeck;
 
         public event Action<GameEvent> Event;
 
+        public GameMode Mode { get { return Config.Mode; } }
         public GamePhase Phase { get; private set; }
         public int? CurrentOrderPlayerId { get; private set; }
         public IList<PlayerState> Players { get { return players; } }
@@ -67,6 +72,7 @@ namespace RobaColores.Game.Core
         public IList<int> PathOptions { get; private set; }
         public MoveFace LastMoveFace { get; private set; }
         public GameOutcome Outcome { get; private set; }
+        public bool Aborted { get; private set; }
         public PlayerState CurrentPlayer { get { return players.Count == 0 || turnOrder.Count == 0 ? null : playersById[turnOrder[currentIndex]]; } }
 
         public GameSession(GameConfig config, BoardGraph board, FigureCatalog catalog, IRandom random)
@@ -101,25 +107,72 @@ namespace RobaColores.Game.Core
             return player;
         }
 
+        // Solo en la sala de espera: al irse un jugador se reenumera a los demás para que su
+        // id siga siendo su posición (el servidor de móviles usa el mismo criterio).
+        public bool RemovePlayer(int id)
+        {
+            if (Phase != GamePhase.Setup || id < 0 || id >= players.Count) return false;
+            players.RemoveAt(id);
+            playersById.Clear();
+            for (int i = 0; i < players.Count; i++)
+            {
+                players[i].Id = i;
+                playersById[i] = players[i];
+            }
+            return true;
+        }
+
         public void StartGame()
         {
             Require(Phase == GamePhase.Setup, "La partida ya empezo.");
             if (players.Count < Config.MinPlayers) throw new InvalidOperationException("Faltan jugadores.");
+            int maxPlayers = Mode == GameMode.Simultaneous
+                ? Math.Min(Config.MaxPlayers, Config.MaxSimultaneousPlayers)
+                : Config.MaxPlayers;
+            if (players.Count > maxPlayers)
+                throw new InvalidOperationException("El modo simultaneo admite como maximo " + maxPlayers + " jugadores.");
             var problems = Board.Validate();
             if (problems.Count > 0) throw new InvalidOperationException("Tablero invalido: " + string.Join("; ", problems.ToArray()));
             if (Catalog.All.Count == 0) throw new InvalidOperationException("El catalogo de figuras esta vacio.");
             foreach (var f in Catalog.All) f.Validate(Config.PaletteSize);
 
             foreach (var p in players) p.TileId = Board.StartId;
+            // En simultaneo todos comparten figura: barajar barajas consumiria azar del dado sin necesidad.
+            if (Mode == GameMode.TurnBased) challengeDeck = new ChallengeDeck(Catalog, players, rng);
 
             OrderResult = new TurnOrderResult();
             turnOrder = OrderResult.Order;
             currentIndex = 0;
             var ids = new List<int>();
             foreach (var p in players) ids.Add(p.Id);
+
+            if (Mode == GameMode.Simultaneous)
+            {
+                // El orden de llegada al QR manda: no hay dado de orden.
+                turnOrder = new List<int>(ids);
+                OrderResult.Order = new List<int>(ids);
+                CurrentOrderPlayerId = null;
+                Emit(new GameEvent { Type = GameEventType.OrderDetermined, PlayerId = turnOrder[0], Text = "orden de llegada" });
+                Phase = GamePhase.AwaitingMoveRoll;
+                BeginTurn();
+                return;
+            }
+
             pendingOrderGroups.Push(ids);
             Phase = GamePhase.AwaitingOrderRoll;
             BeginNextOrderGroup();
+        }
+
+        // Un jugador del móvil puede abandonar la partida. Se cierra de forma limpia para que
+        // nadie quede esperando un turno que ya no va a llegar.
+        public void Abort()
+        {
+            if (Phase == GamePhase.Setup || Phase == GamePhase.GameOver) return;
+            Aborted = true;
+            Round = null;
+            Phase = GamePhase.GameOver;
+            Outcome = new GameOutcome { Kind = OutcomeKind.NoWinner, WinnerId = -1 };
+            Emit(new GameEvent { Type = GameEventType.GameOver, PlayerId = -1 });
         }
 
         public int RollOrderDie()
@@ -229,6 +282,7 @@ namespace RobaColores.Game.Core
             switch (face.Kind)
             {
                 case MoveFaceKind.Advance:
+                    rollOriginTileId = p.TileId;
                     pendingSteps = face.Steps;
                     AdvanceSteps();
                     break;
@@ -309,12 +363,42 @@ namespace RobaColores.Game.Core
         void StartMinigame(BoardTile tile)
         {
             var category = Config.CategoryByColor[tile.Color];
-            var figure = Catalog.Pick(category, tile.Difficulty, rng);
+            var difficulty = tile.Difficulty;
             var participants = new List<PlayerState>();
             foreach (var p in players) if (p.IsActive) participants.Add(p);
-            Round = new MinigameRound(figure, category, participants, Config.MinigameSeconds, Config.PaletteSize);
+
+            FigureDefinition reference;
+            var ownFigures = new Dictionary<int, FigureDefinition>();
+
+            if (Mode == GameMode.TurnBased)
+            {
+                // Uno por uno: todos pintan su propia figura (misma categoria y dificultad) y
+                // cada uno termina cuando quiere. Se mantiene el robo de filas entre todos.
+                reference = challengeDeck.Pick(participants[0].Id, category, difficulty);
+                foreach (var p in participants)
+                {
+                    var own = p.Id == participants[0].Id ? reference : challengeDeck.Pick(p.Id, category, difficulty);
+                    ownFigures[p.Id] = own;
+                }
+            }
+            else
+            {
+                // Simultaneo: todos ven la misma figura en la pantalla grande y pintan en su movil.
+                reference = Catalog.Pick(category, difficulty, rng);
+                foreach (var p in participants) ownFigures[p.Id] = reference;
+            }
+
+            Round = new MinigameRound(reference, category, participants, Config.MinigameSeconds, Config.PaletteSize,
+                Mode, ownFigures);
+            minigameTriggerPlayerId = CurrentPlayer.Id;
+            minigameReturnTileId = rollOriginTileId >= 0 ? rollOriginTileId : CurrentPlayer.TileId;
+            if (Mode == GameMode.TurnBased)
+            {
+                Round.SetTurnOrder(turnOrder);
+                Round.ActivatePlayer(CurrentPlayer.Id);
+            }
             Phase = GamePhase.MinigameRunning;
-            Emit(new GameEvent { Type = GameEventType.MinigameStarted, PlayerId = CurrentPlayer.Id, A = (int)category, Text = figure.Id });
+            Emit(new GameEvent { Type = GameEventType.MinigameStarted, PlayerId = CurrentPlayer.Id, A = (int)category, Text = reference.Id });
         }
 
         public void Tick(float deltaSeconds)
@@ -326,10 +410,45 @@ namespace RobaColores.Game.Core
 
         public bool PressFinish(int playerId)
         {
-            if (Phase != GamePhase.MinigameRunning) return false;
+            if (Phase != GamePhase.MinigameRunning || !Round.IsParticipant(playerId)) return false;
+            bool emptyGrid = Round.IsGridEmpty(playerId);
+            // En modo por turnos el reto sigue abierto hasta que todos han terminado.
             bool ok = Round.PressFinish(playerId);
-            if (ok) OnMinigameFinished();
-            return ok;
+            if (!ok) return false;
+            if (emptyGrid) ApplyEmptyGridPenalty(playerId);
+            if (Round.Finished) OnMinigameFinished();
+            return true;
+        }
+
+        // Entregar sin haber pintado cuesta 50 pixeles. Si ademas es quien lanzo el dado,
+        // su peon vuelve a la casilla desde la que salio (la casilla anterior al reto).
+        void ApplyEmptyGridPenalty(int playerId)
+        {
+            var p = playersById[playerId];
+            int left = 50, takenTotal = 0, mainColor = -1;
+            var order = new List<int>();
+            for (int c = 0; c < Config.PaletteSize; c++) order.Add(c);
+            order.Sort((a, b) => p.Inventory.Get(b).CompareTo(p.Inventory.Get(a)));
+            foreach (int c in order)
+            {
+                if (left <= 0) break;
+                int take = Math.Min(left, p.Inventory.Get(c));
+                if (take <= 0) continue;
+                if (mainColor < 0) mainColor = c;
+                p.Inventory.TryTake(c, take);
+                left -= take;
+                takenTotal += take;
+            }
+            bool retreats = playerId == minigameTriggerPlayerId && minigameReturnTileId >= 0 &&
+                            Board.Get(minigameReturnTileId) != null;
+            if (retreats)
+            {
+                int from = p.TileId;
+                p.TileId = minigameReturnTileId;
+                Emit(new GameEvent { Type = GameEventType.PlayerMoved, PlayerId = playerId, A = from, B = minigameReturnTileId });
+            }
+            Emit(new GameEvent { Type = GameEventType.EmptyMinigamePenalty, PlayerId = playerId, A = takenTotal, B = mainColor,
+                Text = retreats ? "RETROCEDE" : "" });
         }
 
         void OnMinigameFinished()
@@ -338,11 +457,40 @@ namespace RobaColores.Game.Core
             Emit(new GameEvent { Type = GameEventType.MinigameFinished, PlayerId = Round.FinishedByPlayerId, A = (int)Round.Reason });
 
             double best = double.MinValue;
-            foreach (var kv in lastEvaluation) if (kv.Value.Score > best) best = kv.Value.Score;
+            bool turnBasedWithFinishers = Mode == GameMode.TurnBased;
+            // En simultaneo solo cuenta la figura de quien pulso primero TERMINAR.
+            bool firstFinisher = Mode == GameMode.Simultaneous && Round.Reason == FinishReason.PlayerPressed &&
+                Round.FinishedByPlayerId >= 0 && lastEvaluation.ContainsKey(Round.FinishedByPlayerId);
+            foreach (var kv in lastEvaluation)
+            {
+                if (firstFinisher && kv.Key != Round.FinishedByPlayerId) continue;
+                if (turnBasedWithFinishers && !Round.IsPlayerDone(kv.Key)) continue;   // solo quien completo su figura
+                if (kv.Value.Score > best) best = kv.Value.Score;
+            }
+            if (turnBasedWithFinishers && best == double.MinValue)
+            {
+                // Nadie termino antes del tiempo: se evalua a todos para decide el robo.
+                turnBasedWithFinishers = false;
+                foreach (var kv in lastEvaluation) if (kv.Value.Score > best) best = kv.Value.Score;
+            }
             winnersOfRound = new List<int>();
             if (best >= Config.MinWinningScore)
-                foreach (var kv in lastEvaluation) if (Math.Abs(kv.Value.Score - best) < 1e-9) winnersOfRound.Add(kv.Key);
-            winnersOfRound.Sort();   // sin desempate por orden de finalizacion
+            {
+                if (firstFinisher)
+                {
+                    // Llega el primero que pulsa TERMINAR: no hay reparto ni desempate posterior.
+                    winnersOfRound.Add(Round.FinishedByPlayerId);
+                }
+                else
+                {
+                    foreach (var kv in lastEvaluation)
+                    {
+                        if (turnBasedWithFinishers && !Round.IsPlayerDone(kv.Key)) continue;
+                        if (Math.Abs(kv.Value.Score - best) < 1e-9) winnersOfRound.Add(kv.Key);
+                    }
+                    winnersOfRound.Sort();   // sin desempate por orden de finalizacion
+                }
+            }
 
             if (winnersOfRound.Count == 0) Emit(new GameEvent { Type = GameEventType.NoWinnerInMinigame });
             if (winnersOfRound.Count == 0 || RowRobbery.Opponents(winnersOfRound, Round).Count == 0)
@@ -370,6 +518,9 @@ namespace RobaColores.Game.Core
             var newly = Rules.UpdateDisqualifications(players, Catalog, Config.PaletteSize);
             foreach (var p in newly) Emit(new GameEvent { Type = GameEventType.PlayerDisqualified, PlayerId = p.Id });
             Round = null;
+            minigameTriggerPlayerId = -1;
+            minigameReturnTileId = -1;
+            rollOriginTileId = -1;
             if (CheckEliminationAndMaybeEnd()) return;
             EndTurn();
         }
@@ -397,6 +548,60 @@ namespace RobaColores.Game.Core
         static void Require(bool condition, string message)
         {
             if (!condition) throw new InvalidOperationException(message);
+        }
+
+        // Reparte figuras distintas por jugador dentro de una misma categoria y dificultad.
+        // Se crea al empezar la partida, asi el reto de cada jugador es estable durante toda la partida.
+        sealed class ChallengeDeck
+        {
+            readonly FigureCatalog catalog;
+            readonly IRandom rng;
+            readonly Dictionary<string, List<FigureDefinition>> pools = new Dictionary<string, List<FigureDefinition>>();
+            readonly Dictionary<string, int> consumed = new Dictionary<string, int>();
+
+            public ChallengeDeck(FigureCatalog catalog, IEnumerable<PlayerState> players, IRandom rng)
+            {
+                this.catalog = catalog; this.rng = rng;
+                var categories = new[] { Category.PartesDelCuerpo, Category.FrutasYVerduras, Category.AccesoriosDeRopa,
+                    Category.Animales, Category.Profesiones, Category.Deportes, Category.Astronomia };
+                var difficulties = new[] { Difficulty.Facil, Difficulty.Intermedio, Difficulty.Dificil };
+                foreach (var c in categories)
+                    foreach (var d in difficulties)
+                    {
+                        var list = catalog.Find(c, d);
+                        if (list.Count == 0) continue;
+                        // Baraja una sola vez por reto con el rng de la partida.
+                        for (int i = list.Count - 1; i > 0; i--)
+                        {
+                            int j = rng.Next(0, i + 1);
+                            var tmp = list[i]; list[i] = list[j]; list[j] = tmp;
+                        }
+                        pools[Key(c, d)] = list;
+                        consumed[Key(c, d)] = 0;
+                    }
+            }
+
+            public FigureDefinition Pick(int playerId, Category category, Difficulty difficulty)
+            {
+                string key = Key(category, difficulty);
+                List<FigureDefinition> pool;
+                if (pools.TryGetValue(key, out pool) && pool.Count > 0)
+                {
+                    int used = consumed[key];
+                    consumed[key] = used + 1;
+                    // El desplazamiento por jugador garantiza figuras distintas dentro del mismo reto.
+                    return pool[(used + playerId) % pool.Count];
+                }
+                var fallback = catalog.Find(category, difficulty);
+                if (fallback.Count == 0) fallback = catalog.Find(category, null);
+                if (fallback.Count == 0) throw new InvalidOperationException("No hay figuras de la categoria " + category);
+                return fallback[rng.Next(0, fallback.Count)];
+            }
+
+            static string Key(Category category, Difficulty difficulty)
+            {
+                return (int)category + ":" + (int)difficulty;
+            }
         }
     }
 }

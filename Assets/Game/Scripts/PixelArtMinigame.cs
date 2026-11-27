@@ -8,7 +8,7 @@ namespace RobaColores.Game
     public sealed class PixelArtMinigame : MonoBehaviour
     {
         const int GridSize = 25;
-        const float RoundDurationSeconds = 90f;
+        const float RoundDurationSeconds = 30f;
         const int LayoutWidth = 1920;
         const int LayoutHeight = 1080;
 
@@ -79,6 +79,7 @@ namespace RobaColores.Game
         GUIStyle titleStyle;
         GUIStyle headingStyle;
         GUIStyle bodyStyle;
+        GUIStyle categoryStyle;
         GUIStyle smallStyle;
         GUIStyle buttonStyle;
         GUIStyle colorLabelStyle;
@@ -182,11 +183,22 @@ namespace RobaColores.Game
 
         void DrawDrawingRound()
         {
-            GUI.Label(new Rect(240, 14, 1440, 66), "¡COMPLETA EL PIXEL ART!", titleStyle);
-            GUI.Label(new Rect(540, 77, 840, 48),
-                "Categoría: " + CategoryNames[Mathf.Clamp((int)category, 0, CategoryNames.Length - 1)] +
-                " · Dificultad: " + DifficultyFor(category),
-                bodyStyle);
+            GUI.Label(new Rect(240, 10, 1440, 60), "¡COMPLETA EL PIXEL ART!", titleStyle);
+
+            var categoryName = CategoryNames[Mathf.Clamp((int)category, 0, CategoryNames.Length - 1)].ToUpperInvariant();
+            var difficultyName = DifficultyFor(category).ToUpperInvariant();
+            var bannerRect = new Rect(360, 76, 1200, 44);
+            DrawRect(new Rect(bannerRect.x - 2, bannerRect.y - 2, bannerRect.width + 4, bannerRect.height + 4),
+                new Color32(177, 119, 51, 255));
+            DrawRect(bannerRect, new Color32(41, 50, 78, 255));
+            DrawRect(new Rect(bannerRect.center.x - 1, bannerRect.y + 8, 2, bannerRect.height - 16),
+                new Color32(177, 119, 51, 255));
+
+            var halfWidth = bannerRect.width * 0.5f;
+            GUI.Label(new Rect(bannerRect.x + 24, bannerRect.y, halfWidth - 48, bannerRect.height),
+                "CATEGORÍA: " + categoryName, categoryStyle);
+            GUI.Label(new Rect(bannerRect.x + halfWidth + 24, bannerRect.y, halfWidth - 48, bannerRect.height),
+                "DIFICULTAD: " + difficultyName, categoryStyle);
 
             var colorButtonWidth = 148f;
             var paletteWidth = colorButtonWidth * (PixelColors.Length + 1) + 16f * PixelColors.Length;
@@ -856,6 +868,13 @@ namespace RobaColores.Game
                 alignment = TextAnchor.MiddleCenter,
                 wordWrap = true,
                 normal = { textColor = new Color32(56, 39, 34, 255) }
+            };
+            categoryStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 26,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = new Color32(248, 225, 174, 255) }
             };
             smallStyle = new GUIStyle(bodyStyle) { fontSize = 22 };
             buttonStyle = new GUIStyle(GUI.skin.button)

@@ -16,7 +16,7 @@ MonoBehaviour:
   maxPlayers: 6
   allowRepeatedCharacters: 0
   initialUnitsPerColor: 200
-  minigameSeconds: 90
+  minigameSeconds: 30
   timePenaltySeconds: 10
   scoreCorrect: 1
   scoreWrong: 1

@@ -16,20 +16,22 @@ MonoBehaviour:
   displayName: Gato
   category: 3
   difficulty: 1
-  rows: 'O........O
+  rows: 'OO.......O
 
-    OO......OO
+    OO.......O
 
-    OOOOOOOOOO
-
-    OOWKOOKWOO
-
-    OOOOPPOOOO
+    OOO.....OO
 
     OOOOOOOOOO
 
-    .OOOKKOOO.
+    OOOWKOOOKO
 
-    ..OOOOOO..
+    OOOOOPPOOO
 
-    ...OOOO...'
+    OOOOOPPOOO
+
+    OOWOOOOOOO
+
+    ..OOOOOOO.
+
+    ...OOOOO..'

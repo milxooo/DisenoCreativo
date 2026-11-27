@@ -13,7 +13,7 @@ namespace RobaColores.Map.Editor
     // El trazado del camino vive en MapALayoutBalanced; aqui estan el terreno y la decoracion.
     public static class MapAGenerator
     {
-        const int Width = 64, Depth = 48;
+        const int Width = 64, Depth = 48, SeaMargin = 26;
         const float GroundTop = 1f, WaterTop = 0.4f;
         const string ScenePath = "Assets/Map/Scenes/MapaA.unity";
         const string MeshDir = "Assets/Map/Meshes/MapaA";
@@ -23,6 +23,23 @@ namespace RobaColores.Map.Editor
         static Vector2 V(float x, float z) { return new Vector2(x, z); }
 
         static readonly string[] Junctions = { "A1", "C1", "A2", "C2", "X" };
+
+        // Islas y rocas del mar exterior: x, z, radio.
+        static readonly Vector3[] OuterIslands =
+        {
+            new Vector3(-4.5f, 10f, 2.6f), new Vector3(-4f, 38f, 2.2f),
+            new Vector3(68.5f, 18f, 2.6f), new Vector3(68f, 43f, 2.2f),
+            new Vector3(-4f, -6f, 2.2f), new Vector3(68f, -8f, 2f),
+            new Vector3(14f, -7f, 3f), new Vector3(46f, -9f, 2.4f), new Vector3(60f, -6f, 1.8f),
+            new Vector3(10f, 52f, 3.2f), new Vector3(32f, 53.5f, 2.8f), new Vector3(52f, 51.5f, 2.6f),
+        };
+
+        static readonly Vector3[] OuterRocks =
+        {
+            new Vector3(-4f, 25f, 1.2f), new Vector3(68f, 32f, 1.2f),
+            new Vector3(20f, 58f, 1.4f), new Vector3(40f, -12f, 1.4f),
+            new Vector3(58f, 57f, 1.2f), new Vector3(6f, -11f, 1.2f),
+        };
 
         [MenuItem("Roba Colores/Fase 3 - Generar Mapa A")]
         public static void Run()
@@ -40,6 +57,7 @@ namespace RobaColores.Map.Editor
                 for (int k = 0; k < e.pts.Count; k += 2) pathPts.Add(e.pts[k]);
 
             var kinds = BuildTerrain(root.transform, material, layout, pathPts);
+            BuildOuterSea(root.transform, material);
             BuildPath(root.transform, layout);
             Decorate(root.transform, kinds, layout);
             SetupLightAndCamera(root.transform);
@@ -48,6 +66,27 @@ namespace RobaColores.Map.Editor
             PrefabUtility.SaveAsPrefabAssetAndConnect(root, "Assets/Map/Prefabs/MapaA.prefab", InteractionMode.AutomatedAction);
             EditorSceneManager.SaveScene(scene, ScenePath);
             AssetDatabase.SaveAssets();
+        }
+
+        // Añade solo el contorno al prefab actual, sin regenerar el mapa.
+        [MenuItem("Roba Colores/Fase 3b - Añadir contorno al Mapa A")]
+        public static void AddOuterSurroundings()
+        {
+            const string prefabPath = "Assets/Map/Prefabs/MapaA.prefab";
+            var contents = PrefabUtility.LoadPrefabContents(prefabPath);
+            try
+            {
+                var material = AssetDatabase.LoadAssetAtPath<Material>("Assets/Map/Materials/MapAtlas.mat");
+                BuildOuterSea(contents.transform, material);
+                DecorateOuter(contents.transform);
+                PrefabUtility.SaveAsPrefabAsset(contents, prefabPath);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+            AssetDatabase.SaveAssets();
+            Debug.Log("Contorno exterior añadido a Mapa A.");
         }
 
         // ---------------- Camino ----------------
@@ -213,6 +252,87 @@ namespace RobaColores.Map.Editor
             return Kind.Water;
         }
 
+        // Mar que rodea el tablero: mismo lenguaje visual, sin tocar el mapa existente.
+        static void BuildOuterSea(Transform parent, Material material)
+        {
+            var previous = parent.Find("Entorno exterior");
+            if (previous != null) UnityEngine.Object.DestroyImmediate(previous.gameObject);
+
+            var water = new VoxelMeshBuilder();
+            var land = new VoxelMeshBuilder();
+            var fish = new VoxelMeshBuilder();
+            int minX = -SeaMargin - 2, maxX = Width + SeaMargin + 1;
+            int minZ = -SeaMargin - 2, maxZ = Depth + SeaMargin + 1;
+            for (int x = minX; x <= maxX; x++)
+                for (int z = minZ; z <= maxZ; z++)
+                {
+                    if (!IsOuterCell(x, z)) continue;
+                    float cx = x + 0.5f, cz = z + 0.5f;
+                    switch (ClassifyOuter(x, z))
+                    {
+                        case Kind.Sand: land.Add(cx, 0, cz, 1, 1, 1, Sand); break;
+                        case Kind.Grass: land.Add(cx, 0, cz, 1, 1, 1, GrassTop, GrassSide); break;
+                        case Kind.Rock: land.Add(cx, 0, cz, 1, 1, 1, Rock); break;
+                        default: water.AddTop(cx, WaterTop, cz, 1, 1, Water); break;
+                    }
+                }
+
+            var entorno = new GameObject("Entorno exterior").transform;
+            entorno.SetParent(parent, false);
+
+            var deep = new Material(material) { name = "MarProfundo" };
+            var tint = new Color(0.45f, 0.62f, 0.72f, 1f);
+            if (deep.HasProperty("_BaseColor")) deep.SetColor("_BaseColor", tint);
+            if (deep.HasProperty("_Color")) deep.SetColor("_Color", tint);
+            const string deepPath = "Assets/Map/Materials/MarProfundo.mat";
+            AssetDatabase.DeleteAsset(deepPath);
+            AssetDatabase.CreateAsset(deep, deepPath);
+
+            AddOuterFishSchool(fish, 8f, -4f, 0.2f, TileOrange);
+            AddOuterFishSchool(fish, 44f, 57f, 1.8f, TileYellow);
+            AddOuterFishSchool(fish, -4f, 30f, 2.4f, TileBlue);
+            AddOuterFishSchool(fish, 68f, 46f, 0.6f, TileOrange);
+            AddOuterFishSchool(fish, 24f, 58f, 2.9f, TileYellow);
+            AddOuterFishSchool(fish, 60f, -10f, 1.1f, TileBlue);
+
+            AddMeshObject(entorno, "Mar exterior", water, deep, "MarExterior");
+            AddMeshObject(entorno, "Islas exteriores", land, material, "IslasExteriores");
+            AddMeshObject(entorno, "Bancos de peces exteriores", fish, material, "BancosExteriores");
+        }
+
+        static void AddMeshObject(Transform parent, string name, VoxelMeshBuilder builder, Material material, string assetName)
+        {
+            var mesh = builder.ToMesh(name);
+            string path = MeshDir + "/" + assetName + ".asset";
+            AssetDatabase.DeleteAsset(path);
+            AssetDatabase.CreateAsset(mesh, path);
+
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = material;
+            GameObjectUtility.SetStaticEditorFlags(go, StaticEditorFlags.BatchingStatic);
+        }
+
+        static bool IsOuterCell(int x, int z)
+        {
+            return x < -1 || x > Width || z < -1 || z > Depth;
+        }
+
+        static Kind ClassifyOuter(int x, int z)
+        {
+            var c = new Vector2(x + 0.5f, z + 0.5f);
+            foreach (var isl in OuterIslands)
+            {
+                float d = Vector2.Distance(c, new Vector2(isl.x, isl.y));
+                if (d <= isl.z * 0.55f) return Kind.Grass;
+                if (d <= isl.z) return Kind.Sand;
+            }
+            foreach (var rock in OuterRocks)
+                if (Vector2.Distance(c, new Vector2(rock.x, rock.y)) <= rock.z) return Kind.Rock;
+            return Kind.Water;
+        }
+
         // ---------------- Decoracion ----------------
 
         static Transform decoRoot;
@@ -280,6 +400,154 @@ namespace RobaColores.Map.Editor
             Place("Palmera", 56.5f, 4f, 0); Place("Palmera", 58f, 7f, 90); Place("Palmera", 53.5f, 2.5f, 180); Place("Palmera", 51f, 3f, 45);
             Place("Cofre", 55.5f, 6.5f, 30);
             Place("Palmera", 57f, 39f, 0); Place("Barril", 56f, 40.4f, 20);
+            BuildSeaLife(layout, kinds);
+            DecorateOuter(parent);
+        }
+
+        // Relleno del contorno: islas, restos y barcos en el mar exterior.
+        static void DecorateOuter(Transform mapRoot)
+        {
+            var previous = mapRoot.Find("Decoracion exterior");
+            if (previous != null) UnityEngine.Object.DestroyImmediate(previous.gameObject);
+            decoRoot = new GameObject("Decoracion exterior").transform;
+            decoRoot.SetParent(mapRoot, false);
+
+            // Islas laterales y de las esquinas.
+            Place("Palmera", -5f, 9f, 0, GroundTop); Place("Palmera", -3.5f, 11.2f, 90, GroundTop);
+            Place("Cofre", -3.4f, 9.2f, 30, GroundTop);
+            Place("Palmera", -4.5f, 37.5f, 45, GroundTop); Place("Roca", -3.5f, 39f, 20, GroundTop);
+
+            Place("Palmera", 68f, 17f, 180, GroundTop); Place("Barril", 69f, 19f, 20, GroundTop);
+            Place("Palmera", 68.5f, 43f, 90, GroundTop);
+
+            Place("Palmera", -4f, -6.5f, 20, GroundTop); Place("Roca", -3.5f, -5f, 0, GroundTop);
+            Place("Barril", 68f, -7f, 10, GroundTop);
+
+            // Islas del frente y del fondo.
+            Place("Palmera", 14f, -8f, 0, GroundTop); Place("Palmera", 15.5f, -6.5f, 120, GroundTop);
+            Place("Calavera", 13f, -6.5f, 40, GroundTop);
+            Place("Roca", 46f, -9f, 40, GroundTop); Place("Barril", 45f, -8f, 25, GroundTop);
+            Place("Caja", 60f, -6f, 70, GroundTop);
+
+            Place("Palmera", 10f, 52f, 0, GroundTop); Place("Palmera", 11.5f, 53.5f, 200, GroundTop);
+            Place("Cofre", 9f, 53f, 15, GroundTop);
+            Place("Palmera", 32f, 53.5f, 90, GroundTop); Place("Roca", 33f, 52.5f, 30, GroundTop);
+            Place("Palmera", 52f, 51.5f, 180, GroundTop); Place("Barril", 51f, 52.5f, 0, GroundTop);
+
+            // Agua exterior: barcos, remolino y restos flotantes.
+            Animate(Place("BarcoPirata", 20f, 50.5f, 200, WaterTop + 0.03f), 0.07f, 0.3f, 0f);
+            Animate(Place("BarcoPirata", 32f, -14f, 20, WaterTop + 0.03f), 0.07f, 0.3f, 0f);
+            Animate(Place("Remolino", 56f, -12f, 0, WaterTop + 0.03f), 0.02f, 0.4f, 25f);
+
+            Place("Barril", 20f, -4f, 15, WaterTop);
+            Place("Caja", 38f, -5f, 40, WaterTop);
+            Place("Ancla", 62f, 56f, 20, WaterTop);
+            Place("Roca", 2f, 58f, 70, WaterTop);
+            Place("Roca", 66f, 6f, 40, WaterTop);
+            Place("Roca", -4f, 58f, 10, WaterTop);
+            Place("Calavera", 24f, 58f, 0, WaterTop);
+        }
+
+        static void BuildSeaLife(Layout layout, Kind[,] kinds)
+        {
+            var fish = new VoxelMeshBuilder();
+            AddFishSchool(fish, kinds, layout, 7f, 22f, 0.15f, TileOrange);
+            AddFishSchool(fish, kinds, layout, 13f, 39f, 1.2f, TileYellow);
+            AddFishSchool(fish, kinds, layout, 26f, 36f, 0.5f, TileBlue);
+            AddFishSchool(fish, kinds, layout, 39f, 10f, 0.9f, TileOrange);
+            AddFishSchool(fish, kinds, layout, 58f, 35f, 2.2f, TileYellow);
+            AddFishSchool(fish, kinds, layout, 60f, 20f, 1.7f, TileBlue);
+            AddFishSchool(fish, kinds, layout, 47f, 5f, 0.35f, TileOrange);
+            AddFishSchool(fish, kinds, layout, 6f, 40f, 2.5f, TileYellow);
+            AddFishSchool(fish, kinds, layout, 16f, 7f, 2.8f, TileBlue);
+            AddFishSchool(fish, kinds, layout, 54f, 13f, 1.1f, TileOrange);
+            AddFishSchool(fish, kinds, layout, 60f, 9f, 2.1f, TileYellow);
+            AddFishSchool(fish, kinds, layout, 7f, 10f, 0.7f, TileOrange);
+            AddFishSchool(fish, kinds, layout, 5f, 16f, 2.3f, TileBlue);
+            AddFishSchool(fish, kinds, layout, 54f, 42f, 1.5f, TileOrange);
+            AddFishSchool(fish, kinds, layout, 61f, 33f, 0.4f, TileYellow);
+            AddFishSchool(fish, kinds, layout, 9f, 32f, 0.3f, TileYellow);
+
+            var school = new GameObject("Bancos de peces");
+            school.transform.SetParent(decoRoot, false);
+            school.AddComponent<MeshFilter>().sharedMesh = fish.ToMesh("Bancos de peces");
+            school.AddComponent<MeshRenderer>().sharedMaterial = AssetDatabase.LoadAssetAtPath<Material>("Assets/Map/Materials/MapAtlas.mat");
+            GameObjectUtility.SetStaticEditorFlags(school, StaticEditorFlags.BatchingStatic);
+
+            PlaceOnOpenWater("BarcoPirata", 10f, 8f, 38f, layout, kinds, 5.5f, WaterTop + 0.03f);
+            PlaceOnOpenWater("BarcoPirata", 57f, 12f, -24f, layout, kinds, 5.5f, WaterTop + 0.03f);
+            PlaceOnOpenWater("Barril", 13f, 5f, 25f, layout, kinds, 3f, WaterTop);
+            PlaceOnOpenWater("Caja", 9f, 8.5f, 40f, layout, kinds, 3f, WaterTop);
+            PlaceOnOpenWater("Barril", 60f, 11f, -15f, layout, kinds, 3f, WaterTop);
+            PlaceOnOpenWater("Caja", 4f, 31f, 22f, layout, kinds, 3f, WaterTop);
+            PlaceOnOpenWater("Ancla", 58f, 35f, 32f, layout, kinds, 3f, WaterTop);
+        }
+
+        static void AddOuterFishSchool(VoxelMeshBuilder mesh, float x, float z, float angle, int color)
+        {
+            const float pixel = 0.14f;
+            Vector2 forward = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+            Vector2 side = new Vector2(-forward.y, forward.x);
+            float[,] fishOffsets = { { -0.8f, 0f }, { 0.15f, 0.3f }, { 0.8f, -0.15f } };
+            string[] rows = { "...##...", "..####..", "########", "..####..", "...##..." };
+            for (int f = 0; f < fishOffsets.GetLength(0); f++)
+            {
+                var origin = new Vector2(x, z) + forward * fishOffsets[f, 0] + side * fishOffsets[f, 1];
+                for (int r = 0; r < rows.Length; r++)
+                    for (int c = 0; c < rows[r].Length; c++)
+                    {
+                        if (rows[r][c] != '#') continue;
+                        float forwardOffset = (c - 3.5f) * pixel;
+                        float sideOffset = (2f - r) * pixel;
+                        var p = origin + forward * forwardOffset + side * sideOffset;
+                        int cell = c == 0 || c == rows[r].Length - 1 ? Outline : color;
+                        mesh.AddTop(p.x, WaterTop + 0.035f, p.y, pixel * 0.9f, pixel * 0.9f, cell);
+                    }
+            }
+        }
+
+        static void PlaceOnOpenWater(string name, float x, float z, float yaw, Layout layout, Kind[,] kinds, float pathClearance, float height)
+        {
+            int gx = Mathf.Clamp(Mathf.FloorToInt(x), 0, Width - 1);
+            int gz = Mathf.Clamp(Mathf.FloorToInt(z), 0, Depth - 1);
+            if (kinds[gx, gz] != Kind.Water) return;
+
+            float minDistanceSq = pathClearance * pathClearance;
+            foreach (var edge in layout.edges)
+                foreach (var point in edge.pts)
+                    if ((point - new Vector2(x, z)).sqrMagnitude < minDistanceSq) return;
+
+            Place(name, x, z, yaw, height);
+        }
+
+        static void AddFishSchool(VoxelMeshBuilder mesh, Kind[,] kinds, Layout layout, float x, float z, float angle, int color)
+        {
+            const float pixel = 0.14f;
+            int gx = Mathf.Clamp(Mathf.FloorToInt(x), 0, Width - 1);
+            int gz = Mathf.Clamp(Mathf.FloorToInt(z), 0, Depth - 1);
+            if (kinds[gx, gz] != Kind.Water) return;
+            foreach (var edge in layout.edges)
+                foreach (var point in edge.pts)
+                    if ((point - new Vector2(x, z)).sqrMagnitude < 16f) return;
+
+            Vector2 forward = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+            Vector2 side = new Vector2(-forward.y, forward.x);
+            float[,] fishOffsets = { { -0.8f, 0f }, { 0.15f, 0.3f }, { 0.8f, -0.15f } };
+            string[] rows = { "...##...", "..####..", "########", "..####..", "...##..." };
+            for (int f = 0; f < fishOffsets.GetLength(0); f++)
+            {
+                var origin = new Vector2(x, z) + forward * fishOffsets[f, 0] + side * fishOffsets[f, 1];
+                for (int r = 0; r < rows.Length; r++)
+                    for (int c = 0; c < rows[r].Length; c++)
+                    {
+                        if (rows[r][c] != '#') continue;
+                        float forwardOffset = (c - 3.5f) * pixel;
+                        float sideOffset = (2f - r) * pixel;
+                        var p = origin + forward * forwardOffset + side * sideOffset;
+                        int cell = c == 0 || c == rows[r].Length - 1 ? Outline : color;
+                        mesh.AddTop(p.x, WaterTop + 0.035f, p.y, pixel * 0.9f, pixel * 0.9f, cell);
+                    }
+            }
         }
 
         static List<Vector2> IncidentDirections(Layout layout, string node)
@@ -327,7 +595,9 @@ namespace RobaColores.Map.Editor
 
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Map/Prefabs/IsoPreviewCamera.prefab");
             var cam = (GameObject)PrefabUtility.InstantiatePrefab(prefab, parent);
-            cam.GetComponent<Camera>().orthographicSize = 24f;
+            cam.GetComponent<Camera>().orthographicSize = 20f;
+            // Vista frontal sin giro de 45 grados.
+            cam.transform.rotation = Quaternion.Euler(32f, 0f, 0f);
             cam.transform.position = new Vector3(Width / 2f, 1f, Depth / 2f) - cam.transform.forward * 60f;
         }
     }

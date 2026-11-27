@@ -31,6 +31,12 @@ namespace RobaColores.Map.Editor
             return Add(cx, y0, cz, sx, sy, sz, cell, cell);
         }
 
+        public VoxelMeshBuilder AddTop(float cx, float y, float cz, float sx, float sz, int cell)
+        {
+            Face(new Vector3(cx, y, cz), new Vector3(sx, 0f, sz) * 0.5f, Vector3.up, Vector3.right, Vector3.forward, cell);
+            return this;
+        }
+
         void Face(Vector3 c, Vector3 h, Vector3 n, Vector3 u, Vector3 v, int cell)
         {
             var ctr = c + Vector3.Scale(n, h);

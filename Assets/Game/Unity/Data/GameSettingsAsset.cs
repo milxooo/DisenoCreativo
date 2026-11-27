@@ -21,7 +21,7 @@ namespace RobaColores.Game.Presentation
         [Tooltip("PROVISIONAL: si es false, cada jugador debe elegir un personaje distinto. Regla aun sin decidir.")]
         public bool allowRepeatedCharacters;
         public int initialUnitsPerColor = 200;
-        public float minigameSeconds = 90f;
+        public float minigameSeconds = 30f;
         [Tooltip("PENDIENTE de confirmar: segundos de bloqueo al inicio del siguiente minijuego tras sacar la cara 6.")]
         public float timePenaltySeconds = 10f;
         public double scoreCorrect = 1.0;

@@ -16,12 +16,22 @@ MonoBehaviour:
   displayName: Gafas
   category: 2
   difficulty: 1
-  rows: 'K........K
+  rows: 'KK.......K
 
-    KKKK..KKKK
+    KK.......K
 
-    KBBKKKKBBK
+    KKKKKKKKKK
 
-    KBWK..KWBK
+    KKBBKKKBBK
 
-    KKKK..KKKK'
+    KKBWKKKBWK
+
+    KKBBKKKBBK
+
+    KKBBKKKBBK
+
+    KKKKKKKKKK
+
+    ..........
+
+    ..........'

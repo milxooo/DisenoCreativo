@@ -16,16 +16,22 @@ MonoBehaviour:
   displayName: Casco de bombero
   category: 4
   difficulty: 1
-  rows: '....RR....
+  rows: '....RRR...
 
-    ...RRRR...
+    ....RRR...
 
-    ..RRRRRR..
+    ...RRRRR..
 
-    .RRRYYRRR.
-
-    .RRRRRRRR.
+    ..RRYYYRR.
 
     RRRRRRRRRR
 
-    KKKKKKKKKK'
+    RRWRRRRRRR
+
+    RRRRRRRRRR
+
+    KKKKKKKKKK
+
+    ..........
+
+    ..........'

@@ -182,7 +182,7 @@ namespace RobaColores.Game.Tests
             Assert.AreEqual(0, s.CurrentPlayer.Id);
             Assert.IsTrue(s.GetPlayer(1).SkipNextTurn);
             s.RollMoveDie();                 // J0 -> minijuego
-            s.PressFinish(0);                // sin dibujar: nadie gana
+            s.PressFinish(0); s.PressFinish(1);   // sin dibujar: nadie gana (por turnos termina cada uno)
             Assert.AreEqual(GamePhase.AwaitingMoveRoll, s.Phase);
             Assert.AreEqual(0, s.CurrentPlayer.Id, "J1 pierde el turno y vuelve a jugar J0");
             Assert.IsFalse(s.GetPlayer(1).SkipNextTurn, "el turno perdido se consume una sola vez");
@@ -321,10 +321,10 @@ namespace RobaColores.Game.Tests
             Assert.IsFalse(r.PressFinish(0), "solo hay un evento de fin");
         }
 
-        [Test] public void TimerEndsTheRoundAtNinetySeconds()
+        [Test] public void TimerEndsTheRoundAtThirtySeconds()
         {
             PlayerState a, b; var r = Round(out a, out b);
-            r.Tick(89f); Assert.IsFalse(r.Finished); Assert.AreEqual(1f, r.TimeRemaining, 1e-4f);
+            r.Tick(29f); Assert.IsFalse(r.Finished); Assert.AreEqual(1f, r.TimeRemaining, 1e-4f);
             r.Tick(2f); Assert.IsTrue(r.Finished); Assert.AreEqual(FinishReason.Timeout, r.Reason); Assert.AreEqual(0f, r.TimeRemaining);
         }
 
@@ -468,14 +468,15 @@ namespace RobaColores.Game.Tests
             Fixtures.StartAndRollOrder(s); s.RollMoveDie();
             Assert.AreEqual(GamePhase.MinigameRunning, s.Phase);
 
-            // J0 dibuja la figura perfecta (0,1 / 1,-); J1 se queda a medias.
-            var fig = s.Round.Figure;
+            // Por turnos: primero entrega J1 (quien lanzo el dado) con un solo pixel; despues J0, perfecto.
+            var fig = s.Round.FigureOf(1);
+            s.Round.TryPaint(1, 0, 0, fig.CellAt(0, 0));
+            Assert.IsTrue(s.PressFinish(1));
+            fig = s.Round.FigureOf(0);
             for (int y = 0; y < fig.Height; y++)
                 for (int x = 0; x < fig.Width; x++)
                     if (fig.CellAt(x, y) >= 0) s.Round.TryPaint(0, x, y, fig.CellAt(x, y));
-            s.Round.TryPaint(1, 0, 0, fig.CellAt(0, 0));
-
-            Assert.IsTrue(s.PressFinish(1));      // el jugador que activo el minijuego tambien puede terminarlo
+            Assert.IsTrue(s.PressFinish(0));
             Assert.AreEqual(GamePhase.AwaitingRowSelection, s.Phase);
             CollectionAssert.AreEqual(new[] { 0 }, new List<int>(s.RoundWinners));
             Assert.AreEqual(100.0, s.LastEvaluation[0].Score, 1e-9);
@@ -507,12 +508,18 @@ namespace RobaColores.Game.Tests
             // 3 jugadores: orden J0=2, J1=6, J2=4 -> empieza J1, que saca Avanzar 1 y cae en una casilla roja.
             var s = Fixtures.Session(new QueueRandom(2, 6, 4, 0, 0), 3);
             Fixtures.StartAndRollOrder(s); s.RollMoveDie();
-            var fig = s.Round.Figure;
-            foreach (int pid in new[] { 0, 1 })
-                for (int y = 0; y < fig.Height; y++)
-                    for (int x = 0; x < fig.Width; x++)
-                        if (fig.CellAt(x, y) >= 0) s.Round.TryPaint(pid, x, y, fig.CellAt(x, y));
-            s.PressFinish(2);
+            for (int turn = 0; turn < 3; turn++)
+            {
+                int pid = s.Round.ActiveTurnPlayerId;   // relevo real: uno por uno
+                if (pid == 0 || pid == 1)
+                {
+                    var fig = s.Round.FigureOf(pid);
+                    for (int y = 0; y < fig.Height; y++)
+                        for (int x = 0; x < fig.Width; x++)
+                            if (fig.CellAt(x, y) >= 0) s.Round.TryPaint(pid, x, y, fig.CellAt(x, y));
+                }
+                Assert.IsTrue(s.PressFinish(pid));
+            }
             CollectionAssert.AreEqual(new[] { 0, 1 }, new List<int>(s.RoundWinners));
         }
 
@@ -523,7 +530,8 @@ namespace RobaColores.Game.Tests
             Fixtures.StartAndRollOrder(s); s.RollMoveDie();
             // J1 se queda sin color 1: tras este minijuego ya no puede construir ninguna figura del catalogo.
             s.GetPlayer(1).Inventory.TryTake(1, 200);
-            s.PressFinish(0);
+            for (int guard = 0; guard < 4 && s.Phase == GamePhase.MinigameRunning; guard++)
+                Assert.IsTrue(s.PressFinish(s.Round.ActiveTurnPlayerId));
             Assert.AreEqual(GamePhase.GameOver, s.Phase);
             Assert.AreEqual(OutcomeKind.WinByElimination, s.Outcome.Kind);
             Assert.AreEqual(0, s.Outcome.WinnerId);
@@ -535,7 +543,8 @@ namespace RobaColores.Game.Tests
             var s = Fixtures.Session(new QueueRandom(2, 6, 0, 0));
             Fixtures.StartAndRollOrder(s); s.RollMoveDie();
             s.GetPlayer(0).Inventory.TryTake(1, 200); s.GetPlayer(1).Inventory.TryTake(1, 200);
-            s.PressFinish(0);
+            for (int guard = 0; guard < 4 && s.Phase == GamePhase.MinigameRunning; guard++)
+                Assert.IsTrue(s.PressFinish(s.Round.ActiveTurnPlayerId));
             Assert.AreEqual(OutcomeKind.NoWinner, s.Outcome.Kind);
             Assert.AreEqual(-1, s.Outcome.WinnerId);
         }

@@ -16,22 +16,22 @@ MonoBehaviour:
   displayName: Zanahoria
   category: 1
   difficulty: 1
-  rows: '...G.GG...
+  rows: '....G..G..
 
-    ....GG....
+    ....G..G..
 
-    ...OOOO...
+    ...GGGGG..
 
-    ...OOOO...
+    ...OOOOO..
 
-    ...OWOO...
+    ..OWOOOO..
+
+    ...OOOOO..
+
+    ...OOWOO..
+
+    ...OOOOO..
 
     ....OOO...
 
-    ....OOO...
-
-    .....OO...
-
-    .....OO...
-
-    ......O...'
+    .....OO...'

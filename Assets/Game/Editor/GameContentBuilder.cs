@@ -8,50 +8,11 @@ using static RobaColores.Map.Editor.MapAtlasGenerator;
 
 namespace RobaColores.Game.EditorTools
 {
-    // Genera los datos jugables: paleta de dibujo, ajustes, 14 figuras de PRUEBA, personajes provisionales y GameContent.
+    // Genera los datos jugables: paleta de dibujo, ajustes, 126 figuras del catalogo, personajes provisionales y GameContent.
     // Es idempotente: volver a ejecutarlo actualiza los assets existentes.
     public static class GameContentBuilder
     {
         const string Root = "Assets/Game/Data";
-
-        struct Fig
-        {
-            public string id, name; public Category cat; public Difficulty diff; public string rows;
-            public Fig(string id, string name, Category cat, Difficulty diff, string rows) { this.id = id; this.name = name; this.cat = cat; this.diff = diff; this.rows = rows; }
-        }
-
-        // Figuras de prueba: una facil (8x8) y una intermedia por categoria. NO es un catalogo completo.
-        static readonly Fig[] Figures =
-        {
-            new Fig("fruta_manzana", "Manzana", Category.FrutasYVerduras, Difficulty.Facil,
-                "...KG...\n..RRRR..\n.RRWRRR.\n.RRRRRR.\n.RRRRRR.\n.RRRRRR.\n..RRRR..\n...RR..."),
-            new Fig("fruta_zanahoria", "Zanahoria", Category.FrutasYVerduras, Difficulty.Intermedio,
-                "...G.GG...\n....GG....\n...OOOO...\n...OOOO...\n...OWOO...\n....OOO...\n....OOO...\n.....OO...\n.....OO...\n......O..."),
-            new Fig("cuerpo_corazon", "Corazon", Category.PartesDelCuerpo, Difficulty.Facil,
-                ".RR..RR.\nRRRRRRRR\nRRWRRRRR\nRRRRRRRR\n.RRRRRR.\n..RRRR..\n...RR...\n........"),
-            new Fig("cuerpo_ojo", "Ojo", Category.PartesDelCuerpo, Difficulty.Intermedio,
-                "..........\n..KKKKKK..\n.KWWWWWWK.\nKWWBBBBWWK\nKWBBKKBBWK\nKWBBKKBBWK\nKWWBBBBWWK\n.KWWWWWWK.\n..KKKKKK..\n.........."),
-            new Fig("ropa_sombrero", "Sombrero", Category.AccesoriosDeRopa, Difficulty.Facil,
-                "........\n...KK...\n..KKKK..\n..KYYK..\n.KKKKKK.\nKKKKKKKK\n........\n........"),
-            new Fig("ropa_gafas", "Gafas", Category.AccesoriosDeRopa, Difficulty.Intermedio,
-                "K........K\nKKKK..KKKK\nKBBKKKKBBK\nKBWK..KWBK\nKKKK..KKKK"),
-            new Fig("animal_pez", "Pez", Category.Animales, Difficulty.Facil,
-                "........\n..GGG..G\n.GGGGGGG\nGGWKGGG.\n.GGGGGGG\n..GGG..G\n........\n........"),
-            new Fig("animal_gato", "Gato", Category.Animales, Difficulty.Intermedio,
-                "O........O\nOO......OO\nOOOOOOOOOO\nOOWKOOKWOO\nOOOOPPOOOO\nOOOOOOOOOO\n.OOOKKOOO.\n..OOOOOO..\n...OOOO..."),
-            new Fig("profesion_cocinero", "Gorro de cocinero", Category.Profesiones, Difficulty.Facil,
-                "..WWWW..\n.WWWWWW.\n.WWWWWW.\n..WWWW..\n..WWWW..\n..BBBB..\n..BBBB..\n........"),
-            new Fig("profesion_bombero", "Casco de bombero", Category.Profesiones, Difficulty.Intermedio,
-                "....RR....\n...RRRR...\n..RRRRRR..\n.RRRYYRRR.\n.RRRRRRRR.\nRRRRRRRRRR\nKKKKKKKKKK"),
-            new Fig("deporte_futbol", "Balon de futbol", Category.Deportes, Difficulty.Facil,
-                "..WWWW..\n.WWKKWW.\nWWKKKKWW\nWKKWWKKW\nWKKWWKKW\nWWKKKKWW\n.WWKKWW.\n..WWWW.."),
-            new Fig("deporte_baloncesto", "Balon de baloncesto", Category.Deportes, Difficulty.Intermedio,
-                "..OOOOOO..\n.OOOKKOOO.\nOOOOKKOOOO\nOOOOKKOOOO\nKKKKKKKKKK\nKKKKKKKKKK\nOOOOKKOOOO\nOOOOKKOOOO\n.OOOKKOOO.\n..OOOOOO.."),
-            new Fig("astro_estrella", "Estrella", Category.Astronomia, Difficulty.Facil,
-                "...YY...\n...YY...\nYYYYYYYY\n.YYYYYY.\n..YYYY..\n..YYYY..\n.YY..YY.\nYY....YY"),
-            new Fig("astro_planeta", "Planeta con anillo", Category.Astronomia, Difficulty.Intermedio,
-                "...BBBB...\n..BBBBBB..\n.BBBBBBBB.\nWWWWWWWWWW\n.BBBBBBBB.\n..BBBBBB..\n...BBBB..."),
-        };
 
         struct Pawn { public string name, displayName; public Color color; public int cell; }
 
@@ -85,7 +46,7 @@ namespace RobaColores.Game.EditorTools
             content.markerPrefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Map/Prefabs/Props/Marcador.prefab");
 
             content.figures = new List<FigureAsset>();
-            foreach (var f in Figures)
+            foreach (var f in FigureLibrary.Figures)
             {
                 var asset = Load<FigureAsset>(Root + "/Figuras/" + f.id + ".asset");
                 asset.figureId = f.id; asset.displayName = f.name; asset.category = f.cat; asset.difficulty = f.diff; asset.rows = f.rows;

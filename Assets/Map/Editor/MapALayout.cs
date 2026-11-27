@@ -68,21 +68,28 @@ namespace RobaColores.Map.Editor
             return t.sqrMagnitude < 1e-6f ? Vector2.right : t.normalized;
         }
 
-        // Curva de P a Q con desvio lateral sin(pi t) (arco) o sin(2 pi t) (S), ajustada por biseccion
-        // para que su longitud sea exactamente "target". Con target <= baseline queda recta.
+        // Curva de P a Q con desvio lateral senoidal (arco, S, triple meandro...), ajustada por
+        // biseccion para que su longitud sea exactamente "target". Con target <= baseline queda recta.
+        // "lobes" = numero de medios senos: 1 = arco, 2 = S, 3 = doble S, etc.
         public static List<Vector2> Meander(Vector2 p, Vector2 q, float target, bool bulge, float sign, out float amplitude, out float minRadius)
+        {
+            return Meander(p, q, target, bulge ? 1 : 2, sign, out amplitude, out minRadius);
+        }
+
+        public static List<Vector2> Meander(Vector2 p, Vector2 q, float target, int lobes, float sign, out float amplitude, out float minRadius)
         {
             amplitude = 0f;
             var dir = q - p;
             var normal = new Vector2(-dir.y, dir.x).normalized * sign;
+            lobes = Mathf.Max(1, lobes);
             Func<float, List<Vector2>> build = amp =>
             {
                 var l = new List<Vector2>();
-                const int n = 120;
+                const int n = 160;
                 for (int i = 0; i <= n; i++)
                 {
                     float t = (float)i / n;
-                    float shape = bulge ? Mathf.Sin(Mathf.PI * t) : Mathf.Sin(2f * Mathf.PI * t);
+                    float shape = Mathf.Sin(Mathf.PI * lobes * t);
                     l.Add(p + dir * t + normal * (amp * shape));
                 }
                 return l;
@@ -91,7 +98,8 @@ namespace RobaColores.Map.Editor
             var pts = build(0f);
             if (target > Length(pts) + 0.005f)
             {
-                float lo = 0f, hi = 20f;
+                // Mapas muy anchos necesitan amplitudes grandes para igualar la diagonale del cruce.
+                float lo = 0f, hi = 80f;
                 for (int it = 0; it < 60; it++)
                 {
                     float mid = (lo + hi) * 0.5f;
@@ -203,20 +211,117 @@ namespace RobaColores.Map.Editor
             return l;
         }
 
-        static void Edge(Layout l, string a, string b, float target, int weight, bool bulge, float sign)
+        public static void Edge(Layout l, string a, string b, float target, int weight, bool bulge, float sign)
+        {
+            Edge(l, a, b, target, weight, bulge ? 1 : 2, sign);
+        }
+
+        public static void Edge(Layout l, string a, string b, float target, int weight, int lobes, float sign)
         {
             var e = new LayoutEdge { a = a, b = b, weight = weight };
-            e.pts = MapAGeometry.Meander(l.nodes[a], l.nodes[b], target, bulge, sign, out e.amplitude, out e.minRadius);
+            e.pts = MapAGeometry.Meander(l.nodes[a], l.nodes[b], target, lobes, sign, out e.amplitude, out e.minRadius);
             e.length = MapAGeometry.Length(e.pts);
             l.edges.Add(e);
         }
 
-        static void Half(Layout l, string a, string b, int weight)
+        public static void Half(Layout l, string a, string b, int weight)
         {
             var e = new LayoutEdge { a = a, b = b, weight = weight };
             e.pts = MapAGeometry.Meander(l.nodes[a], l.nodes[b], 0f, true, 1f, out e.amplitude, out e.minRadius);
             e.length = MapAGeometry.Length(e.pts);
             l.edges.Add(e);
+        }
+    }
+
+    // Variantes del MISMO grafo equilibrado (7 nodos, 6 rutas). Solo cambian posiciones,
+    // separacion de carriles y curvatura; la topologia y los pesos por etapa se mantienen.
+    // Espejo, cizalla y rotacion son transformaciones afines, por lo que se conserva el punto
+    // medio comun de los dos cruces. La forma en S de la selva se hace con curvas sin(2 pi t)
+    // en los carriles, que tampoco altera la longitud de los dos cruces.
+    public static class MapALayoutVariant
+    {
+        public sealed class Params
+        {
+            public float CenterX = 32f;
+            public float StartZ = 5f;
+            public float FinishZ = 43f;
+            public float LaneSpacing = 14f;
+            public float Row1 = 13f;
+            public bool Mirror;
+            public float RotationDeg;
+            public float Sway;
+            public bool SShape;     // compatibilidad: equivale a Waves = 2
+            public int Waves = 1;   // 1 = arco, 2 = S, 3 = doble S (tramos laterales)
+        }
+
+        static Vector2 V(float x, float z) { return new Vector2(x, z); }
+
+        public static Layout BuildVariant(Params p)
+        {
+            if (p == null) throw new ArgumentNullException(nameof(p));
+
+            float cz = (p.StartZ + p.FinishZ) * 0.5f;
+            float row2 = p.StartZ + p.FinishZ - p.Row1;   // simetria central respecto a cz
+            var raw = new Dictionary<string, Vector2>();
+            raw["S"] = V(p.CenterX, p.StartZ);
+            raw["M"] = V(p.CenterX, p.FinishZ);
+            raw["A1"] = V(p.CenterX - p.LaneSpacing, p.Row1);
+            raw["C1"] = V(p.CenterX + p.LaneSpacing, p.Row1);
+            raw["A2"] = V(p.CenterX - p.LaneSpacing, row2);
+            raw["C2"] = V(p.CenterX + p.LaneSpacing, row2);
+            raw["X"] = (raw["A1"] + raw["C2"]) * 0.5f;
+
+            float rad = p.RotationDeg * Mathf.Deg2Rad;
+            float cr = Mathf.Cos(rad), sr = Mathf.Sin(rad);
+            float halfDepth = Mathf.Max(1f, (p.FinishZ - p.StartZ) * 0.5f);
+
+            var l = new Layout();
+            foreach (var kv in raw)
+            {
+                var q = kv.Value;
+                if (p.Mirror) q.x = 2f * p.CenterX - q.x;
+                q.x += p.Sway * (q.y - cz) / halfDepth;
+                if (rad != 0f)
+                {
+                    var d = q - V(p.CenterX, cz);
+                    q = V(p.CenterX + d.x * cr - d.y * sr, cz + d.x * sr + d.y * cr);
+                }
+                l.nodes[kv.Key] = q;
+            }
+
+            // Etapa 0/2: el objetivo comun es la distancia mas larga de las cuatro diagonales,
+            // para que Meander pueda alargar las demas y las cuatro tengan el mismo peso.
+            float t0 = Mathf.Max(
+                Vector2.Distance(l.nodes["S"], l.nodes["A1"]),
+                Vector2.Distance(l.nodes["S"], l.nodes["C1"]),
+                Vector2.Distance(l.nodes["A2"], l.nodes["M"]),
+                Vector2.Distance(l.nodes["C2"], l.nodes["M"]));
+            int w0 = Mathf.Max(2, Mathf.RoundToInt(t0 / MapAGeometry.TileSpacing));
+
+            // Etapa 1: el cruce entero y los carriles laterales comparten peso (par).
+            float cross = Vector2.Distance(l.nodes["A1"], l.nodes["C2"]);
+            float t1 = Mathf.Max(cross, Vector2.Distance(l.nodes["A1"], l.nodes["A2"]));
+            int w1 = 2 * Mathf.Max(1, Mathf.RoundToInt(t1 / (2f * MapAGeometry.TileSpacing)));
+
+            float signA = l.nodes["A1"].x < l.nodes["C1"].x ? 1f : -1f;
+            float signC = -signA;
+
+            MapALayoutBalanced.Edge(l, "S", "A1", t0, w0, true, signA);
+            MapALayoutBalanced.Edge(l, "S", "C1", t0, w0, true, signC);
+            MapALayoutBalanced.Edge(l, "A2", "M", t0, w0, true, signA);
+            MapALayoutBalanced.Edge(l, "C2", "M", t0, w0, true, signC);
+
+            // Cada mapa serpentea distinto. El objetivo t1 sigue siendo comun, asi que las seis
+            // rutas miden lo mismo aunque la forma lateral cambie por completo.
+            int waves = p.Waves;
+            if (p.SShape && waves == 1) waves = 2;
+            MapALayoutBalanced.Edge(l, "A1", "A2", t1, w1, waves, signA);
+            MapALayoutBalanced.Edge(l, "C1", "C2", t1, w1, waves, signC);
+            MapALayoutBalanced.Half(l, "A1", "X", w1 / 2);
+            MapALayoutBalanced.Half(l, "X", "C2", w1 / 2);
+            MapALayoutBalanced.Half(l, "C1", "X", w1 / 2);
+            MapALayoutBalanced.Half(l, "X", "A2", w1 / 2);
+            return l;
         }
     }
 

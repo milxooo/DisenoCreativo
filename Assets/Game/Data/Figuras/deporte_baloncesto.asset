@@ -16,22 +16,22 @@ MonoBehaviour:
   displayName: Balon de baloncesto
   category: 5
   difficulty: 1
-  rows: '..OOOOOO..
+  rows: '...OOOOO..
 
-    .OOOKKOOO.
+    ...OOOOO..
 
-    OOOOKKOOOO
+    ..OOOKKKO.
 
-    OOOOKKOOOO
+    OOOOOKKKOO
+
+    OOOOOKKKOO
 
     KKKKKKKKKK
 
     KKKKKKKKKK
 
-    OOOOKKOOOO
+    KKKKKKKKKK
 
-    OOOOKKOOOO
+    ..OOOKKKO.
 
-    .OOOKKOOO.
-
-    ..OOOOOO..'
+    ...OOOOO..'

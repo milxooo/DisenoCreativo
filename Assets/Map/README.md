@@ -1,6 +1,15 @@
-# Mapa pirata (Roba Colores)
+# Mapas de Roba Colores
 
-Alcance: solo el entorno/tablero. Sin personajes, UI ni lógica de juego. Por ahora solo el **Mapa A** (horizontal).
+Alcance: solo el entorno/tablero. Sin personajes, UI ni lógica de juego. Hay **cuatro mapas seleccionables** con el mismo objetivo (INICIO → META) y seis rutas equidistantes cada uno: cambian la forma, el terreno y la decoración, no las reglas.
+
+| Id | Nombre | Estilo | Pasos por ruta |
+|---|---|---|---|
+| `MapaA` | Isla pirata | Archipiélago horizontal de arena, palmeras y tesoros (el original) | 32 |
+| `MapaVolcan` | Volcán de lava | Isla estrecha y vertical de roca oscura, lava ámbar y antorchas | 32 |
+| `MapaHielo` | Hielo | Espejo simétrico sobre mar helado, tonos azul/blanco | 42 |
+| `MapaSelva` | Selva | Recorrido en S con leve rotación, verde oscuro y vegetación | 38 |
+
+El menú usa `Scripts/MapCatalog.cs`. La partida carga el prefab desde `Assets/Resources/Maps/<Id>.prefab` (si no existe, cae al Mapa A). Los prefabs sueltos están en `Prefabs/<Id>.prefab` y las escenas en `Scenes/<Id>.unity`.
 
 ## Estructura
 - `Scenes/` escenas de cada mapa (una por mapa).
@@ -58,8 +67,16 @@ Lectura del mapa:
 - Un farol marca cada intersección (A1, C1, A2, C2, X) y flechas rojas junto al camino apuntan hacia META.
 - El sendero es una cinta de arena de 3 bloques con borde fino de pasto; todo lo demás es agua o islas separadas por agua (no transitables).
 
-## Editar el mapa
+## Mapas nuevos (Volcán, Hielo y Selva)
+- Se generan con **Roba Colores > Fase 3 - Generar los 4 mapas** (`Editor/MapPackGenerator.cs`). Es idempotente: borra solo las mallas de cada mapa nuevo y vuelve a crear sus materiales, prefabs y escenas. **MapaA nunca se regenera ni se toca**.
+- El trazado sale de `Editor/MapALayout.cs` (`MapALayoutVariant.Params`: `CenterX`, `StartZ`, `FinishZ`, `LaneSpacing`, `Row1`, `Mirror`, `SShape`, `Waves`, `RotationDeg`). `Waves` controla el número de lóbulos de los carriles: 1 = arco, 2 = S, 3 = doble S. Cada variante mantiene la misma topología de 7 nodos y compensa las curvas para que las 6 rutas tengan la misma longitud (34 / 48 / 40 pasos respectivamente).
+- Ahora cada isla tiene **silueta y relieve propios** (`IslandMask`, `TerrainHeight` en `MapPackGenerator.cs`): cráter con lava en el Volcán, archipiélago con fiordos y bloques de hielo escalonados en Hielo, isla lobulada inclinada con terreno a terrazas en Selva. El camino se deja a la altura 1 para que las casillas nunca queden enterradas.
+- El generador imprime en consola la verificación de cada mapa (nodos, rutas y pasos) y avisa si alguna ruta no está equilibrada. Los colores del tema se derivan de un material clon del atlas, así que se conserva el estilo pixel art.
+- Si cambias un layout, vuelve a ejecutar el menú; no edites a mano las escenas ni las mallas de `Meshes/<Id>/`, se sobrescriben.
+- `MapALayoutLegacy` conserva el layout anterior solo para comparar (menú **Analizar rutas Mapa A** imprime antes y después).
+
+## Editar Mapa A
 - Trazado del camino: `Editor/MapALayout.cs` (`MapALayoutBalanced`: `LaneSpacing`, `Row1`, nodos y aristas). Las longitudes se igualan solas con un arco/curva por tramo.
 - Terreno y decoración: `Editor/MapAGenerator.cs` (`Classify`, `Decorate`).
+- La ambientación incluye bancos de peces pixelados, barcos y restos piratas repartidos entre las rutas.
 - Cambia los datos y ejecuta **Roba Colores > Fase 3 - Generar Mapa A** (regenera la escena completa). No edites a mano los chunks de `Terreno/`, se sobrescriben.
-- `MapALayoutLegacy` conserva el layout anterior solo para comparar (menú **Analizar rutas Mapa A** imprime antes y después).

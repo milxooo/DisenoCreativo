@@ -16,16 +16,22 @@ MonoBehaviour:
   displayName: Planeta con anillo
   category: 6
   difficulty: 1
-  rows: '...BBBB...
+  rows: '...BBBBB..
 
-    ..BBBBBB..
+    ...BBBBB..
 
-    .BBBBBBBB.
+    ..BBBBBBB.
+
+    ..BBBBBBB.
 
     WWWWWWWWWW
 
-    .BBBBBBBB.
+    ..BBBBBBB.
 
-    ..BBBBBB..
+    ..BBWBBBB.
 
-    ...BBBB...'
+    ..BBBBBBB.
+
+    ...BBBBB..
+
+    ..........'

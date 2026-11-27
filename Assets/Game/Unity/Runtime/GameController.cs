@@ -7,6 +7,7 @@ using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 using RobaColores.Game.Core;
+using RobaColores.Game.Network;
 using RobaColores.Map;
 
 namespace RobaColores.Game.Presentation
@@ -34,6 +35,20 @@ namespace RobaColores.Game.Presentation
         GameSession session;
         MapBoard board;
         Canvas canvas;
+        Camera gameCamera;
+        Vector3 cameraHomePosition;
+        Quaternion cameraHomeRotation;
+        float cameraHomeSize;
+        float cameraHomeNearClip;
+        float cameraHomeFieldOfView;
+        float cameraHomeMatchFov;
+        bool cameraHomeOrthographic;
+        bool cameraHomeReady;
+        bool cameraPerspective;
+        bool cameraFollowing;
+        Transform cameraPawn;
+        Vector3 cameraForward;
+        readonly List<Renderer> cameraHiddenRenderers = new List<Renderer>();
 
         readonly List<string> names = new List<string>();
         readonly List<Color> colors = new List<Color>();
@@ -55,8 +70,14 @@ namespace RobaColores.Game.Presentation
         RectTransform modalLayer, actionBar, pathPanel;
         Text banner, playersText, logTitle, logText;
         Image hudPanel, bannerPanel, logPanel;
-        Button rollButton;
+        Button rollButton, exitButton;
         MinigameView minigame;
+        Dice3DView diceOrder, diceMove;
+        const int OrderDiceLayer = 30;         // capa exclusiva del dado de salida, fuera del canvas
+        Camera orderDiceCamera;
+        RenderTexture orderDiceTexture;
+        Text diceResult, orderRollResult;
+        PhoneSessionServer phoneServer;
 
         // Flujo de robo de filas
         List<KeyValuePair<int, int>> stealQueue;
@@ -74,6 +95,7 @@ namespace RobaColores.Game.Presentation
                 return;
             }
             UiKit.Font = content.uiFont;
+            LoadSelectedMap();
             board = FindFirstObjectByType<MapBoard>();
             if (board == null) { Debug.LogError("No hay MapBoard en la escena."); enabled = false; return; }
             UiKit.EnsureEventSystem();
@@ -85,27 +107,103 @@ namespace RobaColores.Game.Presentation
         void Start()
         {
             if (!enabled) return;
+            gameCamera = Camera.main;
+            if (gameCamera == null) gameCamera = FindFirstObjectByType<Camera>();
+            if (gameCamera != null)
+            {
+                // Los prefabs nuevos traian un zoom calculado sobre el terreno acolchado y el tablero
+                // se veia lejos. El catálogo define el encuadre pensado para cada ruta.
+                var def = MapCatalog.Get(SessionSetup.MapId);
+                if (def != null && def.CameraSize > 0f) gameCamera.orthographicSize = def.CameraSize;
+                cameraHomePosition = gameCamera.transform.position;
+                cameraHomeRotation = gameCamera.transform.rotation;
+                cameraHomeSize = gameCamera.orthographicSize;
+                cameraHomeNearClip = gameCamera.nearClipPlane;
+                cameraHomeFieldOfView = gameCamera.fieldOfView;
+                cameraHomeOrthographic = gameCamera.orthographic;
+                cameraHomeMatchFov = ComputeHomeMatchFov();
+                cameraHomeReady = true;
+            }
+            if (gameCamera != null)
+            {
+                // El dado que decide quien empieza se renderiza a una textura y se muestra DENTRO del
+                // modal: un objeto 3D pegado a la camara quedaria tapado por el canvas ScreenSpaceOverlay.
+                gameCamera.cullingMask &= ~(1 << OrderDiceLayer);
+                var cameraObject = new GameObject("CamaraDadoOrden");
+                orderDiceCamera = cameraObject.AddComponent<Camera>();
+                orderDiceCamera.orthographic = true;
+                orderDiceCamera.orthographicSize = 2f;
+                orderDiceCamera.nearClipPlane = 0.1f;
+                orderDiceCamera.farClipPlane = 12f;
+                orderDiceCamera.clearFlags = CameraClearFlags.SolidColor;
+                orderDiceCamera.backgroundColor = Color.clear;
+                orderDiceCamera.cullingMask = 1 << OrderDiceLayer;
+                orderDiceCamera.depth = -10f;
+                orderDiceCamera.allowHDR = false;
+                orderDiceCamera.allowMSAA = false;
+                orderDiceTexture = new RenderTexture(256, 256, 24, RenderTextureFormat.ARGB32);
+                orderDiceTexture.name = "DadoOrdenRT";
+                orderDiceTexture.filterMode = FilterMode.Point;
+                orderDiceCamera.targetTexture = orderDiceTexture;
+
+                diceOrder = Dice3DView.Create(orderDiceCamera, Dice3DView.Kind.Order, OrderDiceLayer);
+                diceMove = Dice3DView.Create(gameCamera, Dice3DView.Kind.Movement);
+            }
+            if (diceOrder != null) diceOrder.SetVisible(false);
+            if (diceMove != null) diceMove.SetVisible(false);
+
             // Los jugadores vienen del menu (seleccion confirmada). Si la escena se abre sola, se usan los primeros personajes.
             var setup = new List<PlayerSetup>(SessionSetup.Players);
             if (setup.Count == 0)
                 for (int i = 0; i < content.settings.maxPlayers; i++) setup.Add(new PlayerSetup { number = i + 1, characterIndex = i % content.characters.Count, name = "Jugador " + (i + 1) });
             var config = content.BuildConfig();
+            config.Mode = SessionSetup.Mode;
             if (!SessionSetup.HasSelection) config.AllowRepeatedCharacters = true;   // solo para pruebas sin menu
             session = new GameSession(config, board.BuildGraph(), content.BuildCatalog(), new SystemRandomSource());
             session.Event += OnEvent;
-            for (int i = 0; i < setup.Count; i++)
+
+            phoneServer = PhoneSessionServer.Instance;
+            if (phoneServer == null && config.Mode == GameMode.Simultaneous)
             {
-                string playerName = setup[i].name;
-                var character = content.characters[setup[i].characterIndex];
-                session.AddPlayer(playerName, setup[i].characterIndex);
-                names.Add(playerName);
+                var host = new GameObject("ServidorMoviles");
+                phoneServer = host.AddComponent<PhoneSessionServer>();
+            }
+            if (phoneServer != null && phoneServer.IsRunning)
+            {
+                // Attach ya anade a los invitados en orden de llegada: no hay que volver a AddPlayer.
+                phoneServer.Attach(session);
+                phoneServer.RemoteRoll += OnRemoteRoll;
+                phoneServer.RemotePath += OnRemotePath;
+                phoneServer.RemoteFinish += OnRemoteFinish;
+                var hex = new List<string>();
+                var names = new List<string>();
+                foreach (var e in content.palette.entries)
+                {
+                    hex.Add("#" + ColorUtility.ToHtmlStringRGB(e.color));
+                    names.Add(e.name);
+                }
+                phoneServer.SetPalette(hex, names);
+                var mapDef = MapCatalog.Get(SessionSetup.MapId);
+                phoneServer.SetMatchInfo(mapDef != null ? mapDef.Name : "Isla pirata",
+                    config.Mode == GameMode.Simultaneous ? "Simultáneo · QR" : "Por turnos");
+            }
+
+            if (session.Players.Count == 0)
+                for (int i = 0; i < setup.Count; i++) session.AddPlayer(setup[i].name, setup[i].characterIndex);
+
+            var players = new List<PlayerState>(session.Players);
+            foreach (var p in players)
+            {
+                int characterIndex = Mathf.Clamp(p.CharacterId, 0, content.characters.Count - 1);
+                var character = content.characters[characterIndex];
+                names.Add(p.Name);
                 colors.Add(character.mainColor);
                 characterNames.Add(character.displayName);
                 var pawn = Instantiate(character.pawnPrefab).transform;
-                pawn.name = "Peon_" + playerName;
+                pawn.name = "Peon_" + p.Name;
                 pawn.localScale = Vector3.one * 1.6f;   // legible a la escala del mapa
-                ConfigurePawnArtwork(pawn, setup[i].characterIndex);
-                pawns[i] = pawn;
+                ConfigurePawnArtwork(pawn, characterIndex);
+                pawns[p.Id] = pawn;
             }
             int rows = session.Players.Count;
             BuildPlayerHud();
@@ -114,6 +212,19 @@ namespace RobaColores.Game.Presentation
             session.StartGame();
             foreach (var p in session.Players) pawns[p.Id].position = PawnPosition(p.Id, p.TileId);
             StartCoroutine(Settle());
+        }
+
+        // La escena de partida trae el MapaA por defecto. Si el menu eligio otro mapa, se sustituye
+        // por el prefab generado (Assets/Resources/Maps). Asi basta una sola escena de juego.
+        void LoadSelectedMap()
+        {
+            string id = SessionSetup.MapId;
+            if (string.IsNullOrEmpty(id) || id == "MapaA") return;
+            var prefab = Resources.Load<GameObject>("Maps/" + id);
+            if (prefab == null) { Debug.LogWarning("No se encontro el mapa '" + id + "'. Se usa MapaA."); return; }
+            var previous = FindFirstObjectByType<MapBoard>();
+            if (previous != null) previous.gameObject.SetActive(false);
+            Instantiate(prefab);
         }
 
         // ---------------- Ordenes del jugador ----------------
@@ -126,9 +237,92 @@ namespace RobaColores.Game.Presentation
             StartCoroutine(Settle());
         }
 
-        void RollDice() { Act(() => session.RollMoveDie()); }
+        void RollDice()
+        {
+            if (busy || session == null || session.Phase != GamePhase.AwaitingMoveRoll) return;
+            try
+            {
+                var face = session.RollMoveDie();
+                int index = face.Kind == MoveFaceKind.Advance ? Mathf.Clamp(face.Steps - 1, 0, 3)
+                    : face.Kind == MoveFaceKind.LoseTurn ? 4 : 5;
+                StartCoroutine(ShowDiceRoll(diceMove, index, GameText.FaceText(face)));
+            }
+            catch (Exception e) { Debug.LogException(e); StartCoroutine(Settle()); }
+        }
 
-        void RollOrderDie() { Act(() => session.RollOrderDie()); }
+        // El móvil manda la orden; el dado 3D y el movimiento de peones se animan en el PC igual que si se pulsara Espacio.
+        void OnRemoteRoll(MoveFace face)
+        {
+            if (busy || session == null || session.Mode != GameMode.Simultaneous) return;
+            int index = face.Kind == MoveFaceKind.Advance ? Mathf.Clamp(face.Steps - 1, 0, 3)
+                : face.Kind == MoveFaceKind.LoseTurn ? 4 : 5;
+            StartCoroutine(ShowDiceRoll(diceMove, index, GameText.FaceText(face)));
+        }
+
+        void OnRemotePath()
+        {
+            if (session == null || session.Mode != GameMode.Simultaneous) return;
+            StartCoroutine(Settle());
+        }
+
+        // Terminar en el móvil cierra el reto en todas partes. Se muestra el resultado un instante
+        // y se continúa automáticamente: nadie tiene que pulsar TERMINAR ni CONTINUAR en el PC.
+        void OnRemoteFinish(int winnerId)
+        {
+            if (session == null || session.Mode != GameMode.Simultaneous) return;
+            StartCoroutine(RemoteFinishSequence());
+        }
+
+        IEnumerator RemoteFinishSequence()
+        {
+            while (busy) yield return null;
+            pendingResults = true;
+            Refresh();
+            yield return new WaitForSecondsRealtime(1.8f);
+            pendingResults = false;
+            Refresh();
+        }
+
+        void RollOrderDie()
+        {
+            if (busy || session == null || session.Phase != GamePhase.AwaitingOrderRoll) return;
+            try
+            {
+                int roll = session.RollOrderDie();
+                StartCoroutine(ShowDiceRoll(diceOrder, Mathf.Clamp(roll - 1, 0, 5), "SALIÓ EL " + roll));
+            }
+            catch (Exception e) { Debug.LogException(e); StartCoroutine(Settle()); }
+        }
+
+        // El dado 3D gira con la cara ya decidida por el nucleo; despues se mueven los peones.
+        IEnumerator ShowDiceRoll(Dice3DView view, int faceIndex, string result)
+        {
+            busy = true;
+            bool isOrder = view == diceOrder;
+            if (view == null) { busy = false; StartCoroutine(Settle()); yield break; }
+            view.SetVisible(true);
+            if (diceResult != null && !isOrder)
+            {
+                diceResult.text = "LANZANDO...";
+                diceResult.gameObject.SetActive(true);
+            }
+            if (orderRollResult != null && isOrder)
+            {
+                orderRollResult.text = "LANZANDO...";
+                orderRollResult.gameObject.SetActive(true);
+            }
+            bool done = false;
+            view.Roll(faceIndex, () => done = true);
+            while (!done) yield return null;
+            if (diceResult != null && !isOrder) diceResult.text = result;
+            if (orderRollResult != null && isOrder) orderRollResult.text = result;
+            yield return new WaitForSecondsRealtime(0.55f);
+            if (diceResult != null) diceResult.gameObject.SetActive(false);
+            if (isOrder) view.ShowFace(faceIndex);   // se queda a la vista hasta que se cierre el modal
+            else view.SetVisible(false);
+            busy = false;
+            yield return Settle();
+        }
 
         void ChoosePath(int tileId) { ClearMarkers(); Act(() => session.ChoosePath(tileId)); }
 
@@ -136,7 +330,9 @@ namespace RobaColores.Game.Presentation
 
         void Update()
         {
+            LayoutActionBar();
             if (session == null || busy) return;
+            if (session.Aborted && pendingResults) { pendingResults = false; Refresh(); return; }
             if (autopilot) AutopilotStep();
             if (session.Phase == GamePhase.MinigameRunning)
             {
@@ -151,14 +347,141 @@ namespace RobaColores.Game.Presentation
             }
         }
 
+        void LayoutActionBar()
+        {
+            if (actionBar == null) return;
+            float canvasWidth = ((RectTransform)canvas.transform).rect.width;
+            if (canvasWidth <= 0f) return;
+            const float gap = 12f, maxWidth = 540f, minWidth = 360f;
+            float available = canvasWidth - 720f - gap * 2f;
+            float width = Mathf.Clamp(available, minWidth, maxWidth);
+            if (available < minWidth)
+            {
+                float right = canvasWidth * 0.5f - 372f;
+                UiKit.Place(actionBar, 0.5f, 0f, 0.5f, 0f, right - width, 14f, right, 112f);
+            }
+            else
+            {
+                UiKit.Place(actionBar, 0.5f, 0f, 0.5f, 0f, -width * 0.5f, 14f, width * 0.5f, 112f);
+            }
+        }
+
         void LateUpdate()
         {
-            var camera = Camera.main;
+            var camera = gameCamera != null ? gameCamera : Camera.main;
             if (camera == null) return;
+            UpdateCamera(camera);
             foreach (var billboard in billboards)
             {
                 if (billboard != null)
                     billboard.rotation = Quaternion.LookRotation(camera.transform.position - billboard.position, Vector3.up);
+            }
+        }
+
+        float ComputeHomeMatchFov()
+        {
+            if (!cameraHomeOrthographic) return cameraHomeFieldOfView;
+            Vector3 forward = cameraHomeRotation * Vector3.forward;
+            float distance = forward.y < -0.0001f
+                ? -cameraHomePosition.y / forward.y
+                : 40f;
+            distance = Mathf.Max(1f, distance);
+            return Mathf.Clamp(2f * Mathf.Atan(cameraHomeSize / distance) * Mathf.Rad2Deg, 35f, 75f);
+        }
+
+        void BeginPawnView()
+        {
+            cameraFollowing = true;
+            if (gameCamera == null || !cameraHomeReady) return;
+            if (!cameraPerspective)
+            {
+                cameraPerspective = true;
+                gameCamera.orthographic = false;
+                gameCamera.fieldOfView = cameraHomeMatchFov;
+            }
+            gameCamera.nearClipPlane = 0.05f;
+        }
+
+        void EndPawnView()
+        {
+            cameraFollowing = false;
+            if (gameCamera == null) RestoreCameraPawn();
+        }
+
+        void FocusCameraPawn(Transform pawn)
+        {
+            if (cameraPawn == pawn) return;
+            RestoreCameraPawn();
+            cameraPawn = pawn;
+        }
+
+        void HideCameraPawn()
+        {
+            if (cameraPawn == null || cameraHiddenRenderers.Count > 0) return;
+            foreach (var renderer in cameraPawn.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!renderer.enabled) continue;
+                renderer.enabled = false;
+                cameraHiddenRenderers.Add(renderer);
+            }
+        }
+
+        void RestoreCameraPawn()
+        {
+            foreach (var renderer in cameraHiddenRenderers)
+                if (renderer != null) renderer.enabled = true;
+            cameraHiddenRenderers.Clear();
+            cameraPawn = null;
+        }
+
+        void UpdateCamera(Camera camera)
+        {
+            if (!cameraHomeReady) return;
+            Vector3 targetPosition = cameraHomePosition;
+            Quaternion targetRotation = cameraHomeRotation;
+            float targetSize = cameraHomeSize;
+            float targetFov = cameraPerspective ? cameraHomeMatchFov : cameraHomeFieldOfView;
+
+            if (cameraFollowing && cameraPawn != null)
+            {
+                Vector3 forward = cameraForward.sqrMagnitude > 0.0001f ? cameraForward : cameraPawn.forward;
+                Vector3 focus = cameraPawn.position;
+                targetPosition = focus + Vector3.up * 1.35f + forward * 0.4f;
+                Vector3 lookAt = focus + forward * 6f + Vector3.up * 0.5f;
+                targetRotation = Quaternion.LookRotation(lookAt - targetPosition, Vector3.up);
+                targetFov = 65f;
+            }
+
+            float blend = 1f - Mathf.Exp(-(cameraFollowing ? 16f : 9f) * Time.deltaTime);
+            camera.transform.position = Vector3.Lerp(camera.transform.position, targetPosition, blend);
+            camera.transform.rotation = Quaternion.Slerp(camera.transform.rotation, targetRotation, blend);
+
+            const float hideDistance = 3f, showDistance = 5f;
+            float pawnDistance = cameraPawn != null ? Vector3.Distance(camera.transform.position, cameraPawn.position) : 0f;
+            if (cameraFollowing && cameraPawn != null && pawnDistance < hideDistance)
+                HideCameraPawn();
+            else if (!cameraFollowing && cameraPawn != null && pawnDistance > showDistance)
+                RestoreCameraPawn();
+
+            if (cameraPerspective)
+            {
+                camera.fieldOfView = Mathf.Lerp(camera.fieldOfView, targetFov, blend);
+                if (!cameraFollowing &&
+                    Vector3.Distance(camera.transform.position, cameraHomePosition) < 0.05f &&
+                    Quaternion.Angle(camera.transform.rotation, cameraHomeRotation) < 0.5f)
+                {
+                    camera.orthographic = cameraHomeOrthographic;
+                    camera.orthographicSize = cameraHomeSize;
+                    camera.nearClipPlane = cameraHomeNearClip;
+                    camera.fieldOfView = cameraHomeFieldOfView;
+                    cameraPerspective = false;
+                }
+            }
+            else
+            {
+                if (camera.orthographic)
+                    camera.orthographicSize = Mathf.Lerp(camera.orthographicSize, targetSize, blend);
+                camera.fieldOfView = cameraHomeFieldOfView;
             }
         }
 
@@ -189,6 +512,17 @@ namespace RobaColores.Game.Presentation
         {
             foreach (var material in artworkMaterials)
                 if (material != null) Destroy(material);
+            if (diceOrder != null) diceOrder.Dispose();
+            if (diceMove != null) diceMove.Dispose();
+            if (orderDiceCamera != null) Destroy(orderDiceCamera.gameObject);
+            if (orderDiceTexture != null) { orderDiceTexture.Release(); Destroy(orderDiceTexture); }
+            if (phoneServer != null)
+            {
+                phoneServer.RemoteRoll -= OnRemoteRoll;
+                phoneServer.RemotePath -= OnRemotePath;
+                phoneServer.RemoteFinish -= OnRemoteFinish;
+                if (phoneServer.IsRunning) phoneServer.Detach();
+            }
         }
 
         void AutopilotStep()
@@ -211,13 +545,16 @@ namespace RobaColores.Game.Presentation
                 {
                     if (Time.time - minigameStartedAt < 4f) return;   // deja ver la interfaz unos segundos
                     var round = session.Round;
-                    var figure = round.Figure;
                     var ids = new List<int>(round.ParticipantIds);
                     foreach (var pid in ids)
+                    {
+                        var figure = round.FigureOf(pid);
                         for (int y = 0; y < figure.Height; y++)
                             for (int x = 0; x < figure.Width; x++)
                                 if (figure.CellAt(x, y) >= 0 && UnityEngine.Random.value < 0.8f) round.TryPaint(pid, x, y, figure.CellAt(x, y));
-                    OnFinishPressed(ids[0]);
+                    }
+                    // En modo por turnos cada jugador debe terminar su propia figura.
+                    foreach (var pid in ids) if (!round.IsPlayerDone(pid)) session.PressFinish(pid);
                     break;
                 }
                 case GamePhase.AwaitingRowSelection:
@@ -233,6 +570,7 @@ namespace RobaColores.Game.Presentation
             if (e.Type == GameEventType.PlayerMoved) { moves.Enqueue(e); return; }
             if (e.Type == GameEventType.OrderDetermined) orderPending = true;
             if (e.Type == GameEventType.MinigameFinished) pendingResults = true;
+            if (e.Type == GameEventType.GameOver && session != null && session.Aborted) pendingResults = true;
             if (e.Type == GameEventType.MoveRolled)
                 lastRoll = names[e.PlayerId] + " " + GameText.FaceText(new MoveFace((MoveFaceKind)e.A, e.B)) + ".";
             var text = Describe(e);
@@ -250,6 +588,8 @@ namespace RobaColores.Game.Presentation
                     return "Minijuego de " + GameText.CategoryName((Category)e.A) + ".";
                 case GameEventType.MinigameFinished:
                     return e.A == (int)FinishReason.Timeout ? "Se acabó el tiempo." : names[e.PlayerId] + " terminó el desafío.";
+                case GameEventType.EmptyMinigamePenalty:
+                    return names[e.PlayerId] + " entregó en blanco: -" + e.A + " px" + (e.Text == "RETROCEDE" ? " y vuelve atrás." : ".");
                 case GameEventType.NoWinnerInMinigame: return "Nadie puntuó: no hay robo.";
                 case GameEventType.RewardsApplied: return "Filas robadas: " + e.A + ".";
                 case GameEventType.PlayerDisqualified: return names[e.PlayerId] + " queda descalificado.";
@@ -260,12 +600,16 @@ namespace RobaColores.Game.Presentation
         IEnumerator Settle()
         {
             busy = true;
+            bool followsPawn = moves.Count > 0;
+            if (followsPawn) BeginPawnView();
             while (moves.Count > 0)
             {
                 var m = moves.Dequeue();
                 yield return MovePawn(m.PlayerId, m.B);
             }
+            if (followsPawn) EndPawnView();
             busy = false;
+            pendingResults = false;
             Refresh();
         }
 
@@ -273,6 +617,10 @@ namespace RobaColores.Game.Presentation
         {
             var pawn = pawns[playerId];
             Vector3 a = pawn.position, b = PawnPosition(playerId, toTile);
+            Vector3 step = b - a;
+            step.y = 0f;
+            if (step.sqrMagnitude > 0.0001f) cameraForward = step.normalized;
+            FocusCameraPawn(pawn);
             const float duration = 0.28f;
             for (float t = 0f; t < duration; t += Time.deltaTime)
             {
@@ -329,9 +677,21 @@ namespace RobaColores.Game.Presentation
             UiKit.Stretch(actionPanel.rectTransform);
             rollButton = MenuWidgets.FrameButton(actionBar, "TIRAR DADO", 26, RollDice, new Color32(137, 83, 42, 255));
             UiKit.Place((RectTransform)rollButton.transform, 0, 0, 1, 1, 12, 10, -12, -10);
+            var rollLabel = rollButton.GetComponentInChildren<Text>();
+            rollLabel.resizeTextForBestFit = true;
+            rollLabel.resizeTextMinSize = 12;
+            rollLabel.resizeTextMaxSize = 26;
+
+            diceResult = UiKit.Label(t, "", 72, TextAnchor.MiddleCenter, UiKit.Gold);
+            UiKit.Place(diceResult.rectTransform, 0.12f, 0.58f, 0.88f, 0.78f, 0, 0, 0, 0);
+            diceResult.raycastTarget = false;
+            diceResult.gameObject.SetActive(false);
 
             pathPanel = UiKit.Rect(t, "Caminos");
             UiKit.Place(pathPanel, 0.5f, 0, 0.5f, 0, -230, 18, 230, 260);
+
+            exitButton = MenuWidgets.FrameButton(t, "SALIR DEL JUEGO", 18, ConfirmExit, new Color32(0x6E, 0x2A, 0x24, 255));
+            UiKit.Place((RectTransform)exitButton.transform, 0, 0, 0, 0, 18, 12, 158, 50);
 
             modalLayer = UiKit.Rect(t, "Modales");
             UiKit.Stretch(modalLayer);
@@ -378,6 +738,7 @@ namespace RobaColores.Game.Presentation
         {
             if (session == null) return;
             UpdateHud();
+            orderRollResult = null;
             UiKit.Clear(modalLayer);
             UiKit.Clear(pathPanel);
             ClearMarkers();
@@ -391,20 +752,25 @@ namespace RobaColores.Game.Presentation
             if (orderPending) { ShowOrder(); return; }
             if (pendingResults) { ShowResults(); return; }
 
+            bool phoneDriven = session.Mode == GameMode.Simultaneous;
             switch (session.Phase)
             {
                 case GamePhase.AwaitingMoveRoll:
-                    actionBar.gameObject.SetActive(true);
-                    rollButton.gameObject.SetActive(true);
-                    UiKit.SetLabel(rollButton, "LANZAR EL DADO  ·  ESPACIO");
+                    // En QR el dado se tira en el móvil; el PC solo anima y muestra el tablero.
+                    if (!phoneDriven)
+                    {
+                        actionBar.gameObject.SetActive(true);
+                        rollButton.gameObject.SetActive(true);
+                        UiKit.SetLabel(rollButton, "LANZAR EL DADO  ·  ESPACIO");
+                    }
                     break;
                 case GamePhase.AwaitingPathChoice:
-                    ShowPathChoice();
+                    if (phoneDriven) ShowPathMarkersOnly(); else ShowPathChoice();
                     break;
                 case GamePhase.MinigameRunning:
                     if (minigame == null)
                     {
-                        minigame = MinigameView.Create(canvas.transform, session, content, names, colors, OnFinishPressed);
+                        minigame = MinigameView.Create(canvas.transform, session, content, names, colors, OnFinishPressed, UpdateHud);
                         minigameStartedAt = Time.time;
                     }
                     break;
@@ -429,13 +795,19 @@ namespace RobaColores.Game.Presentation
                     : current ? new Color32(255, 241, 184, 255) : new Color32(235, 221, 181, 255);
                 string status = p.Disqualified ? " · FUERA" : p.SkipNextTurn ? " · PIERDE TURNO" : p.PendingTimePenalty > 0f ? " · PENALIZACIÓN" : "";
                 row.details.text = "<color=#" + hex + "><b>" + p.Name + "</b></color>\n" + characterNames[p.Id] + status;
-                row.inventory.text = p.Inventory.Total + " u.";
+                row.inventory.text = p.Inventory.Total + " px";
             }
             int visibleLogCount = Mathf.Min(log.Count, 4);
             logText.text = string.Join("\n", log.GetRange(log.Count - visibleLogCount, visibleLogCount).ToArray());
             logPanel.gameObject.SetActive(log.Count > 0);
             if (session.Phase == GamePhase.GameOver) banner.text = "Fin de la partida";
-            else if (session.Phase == GamePhase.MinigameRunning) banner.text = "Minijuego simultáneo: todos juegan";
+            else if (session.Phase == GamePhase.MinigameRunning && session.Mode == GameMode.Simultaneous)
+                banner.text = "Minijuego: todos juegan en su móvil";
+            else if (session.Phase == GamePhase.MinigameRunning && session.Round != null)
+            {
+                int active = session.Round.ActiveTurnPlayerId;
+                banner.text = active >= 0 ? "Minijuego: turno de " + names[active] : "Minijuego: todos terminaron";
+            }
             else if (session.Phase == GamePhase.AwaitingOrderRoll && session.CurrentOrderPlayerId.HasValue)
                 banner.text = "Tirada de salida: turno de " + names[session.CurrentOrderPlayerId.Value];
             else if (session.CurrentPlayer != null) banner.text = "Turno de " + session.CurrentPlayer.Name;
@@ -445,6 +817,16 @@ namespace RobaColores.Game.Presentation
         {
             foreach (var m in markers) if (m != null) Destroy(m);
             markers.Clear();
+        }
+
+        void ShowPathMarkersOnly()
+        {
+            foreach (var opt in session.PathOptions)
+                if (content.markerPrefab != null)
+                {
+                    var marker = Instantiate(content.markerPrefab, board.PositionOf(opt) + Vector3.up * 0.9f, Quaternion.identity);
+                    markers.Add(marker);
+                }
         }
 
         void ShowPathChoice()
@@ -469,6 +851,26 @@ namespace RobaColores.Game.Presentation
                     markers.Add(marker);
                 }
             }
+        }
+
+        // ---------------- Salida ----------------
+
+        void ConfirmExit()
+        {
+            UiKit.Clear(modalLayer);
+            var box = Modal("¿ABANDONAR EL BARCO?", 620, 300);
+            var text = UiKit.Label(box, "Se cerrará la partida y volverás al menú.\nEn modo celular, todos los móviles verán la partida terminada.", 20, TextAnchor.MiddleCenter, UiKit.Ink);
+            UiKit.Place(text.rectTransform, 0, 0.35f, 1, 0.85f, 30, 0, -30, 0);
+            var yes = MenuWidgets.FrameButton(box, "SÍ, SALIR", 22, ExitGame, new Color32(0x9C, 0x2B, 0x2B, 255));
+            UiKit.Place((RectTransform)yes.transform, 0, 0, 0.48f, 0, 36, 18, -6, 76);
+            var no = MenuWidgets.FrameButton(box, "SEGUIR JUGANDO", 20, () => UiKit.Clear(modalLayer), new Color32(113, 69, 39, 255));
+            UiKit.Place((RectTransform)no.transform, 0.52f, 0, 1, 0, 6, 18, -36, 76);
+        }
+
+        void ExitGame()
+        {
+            if (phoneServer != null && session != null && session.Mode == GameMode.Simultaneous) phoneServer.AbortFromHost();
+            SceneManager.LoadScene("Menu");
         }
 
         // ---------------- Modales ----------------
@@ -602,9 +1004,25 @@ namespace RobaColores.Game.Presentation
             MenuWidgets.Abs(turnLabel.rectTransform, 22, 390, 324, 30);
             var playerName = UiKit.Label(currentPlayer.transform, names[playerId], 31, TextAnchor.MiddleCenter, Color.white);
             MenuWidgets.Abs(playerName.rectTransform, 18, 342, 332, 48);
-            AddPortrait(currentPlayer.transform, playerId, 83, 92, 202, 236);
-            var character = UiKit.Label(currentPlayer.transform, characterNames[playerId], 23, TextAnchor.MiddleCenter, Color.white);
-            MenuWidgets.Abs(character.rectTransform, 18, 42, 332, 38);
+
+            var diceFrame = MenuWidgets.FramePanel(currentPlayer.transform, new Color32(42, 27, 22, 255));
+            MenuWidgets.Abs(diceFrame.rectTransform, 83, 92, 202, 236);
+            if (orderDiceTexture != null)
+            {
+                var diceGo = new GameObject("DadoOrdenEnVivo", typeof(RectTransform), typeof(RawImage));
+                diceGo.transform.SetParent(diceFrame.transform, false);
+                var raw = diceGo.GetComponent<RawImage>();
+                raw.texture = orderDiceTexture;
+                raw.raycastTarget = false;
+                UiKit.Place(diceGo.GetComponent<RectTransform>(), 0, 0, 1, 1, 6, 6, -6, -6);
+            }
+            else AddPortrait(currentPlayer.transform, playerId, 83, 92, 202, 236);
+
+            orderRollResult = UiKit.Label(currentPlayer.transform, "", 22, TextAnchor.MiddleCenter, UiKit.Gold);
+            MenuWidgets.Abs(orderRollResult.rectTransform, 18, 52, 332, 36);
+            orderRollResult.gameObject.SetActive(false);
+            var character = UiKit.Label(currentPlayer.transform, characterNames[playerId], 20, TextAnchor.MiddleCenter, Color.white);
+            MenuWidgets.Abs(character.rectTransform, 18, 12, 332, 34);
 
             var roll = MenuWidgets.FrameButton(box, "LANZAR DADO", 28, RollOrderDie, new Color32(0xD6, 0xA2, 0x39, 255));
             UiKit.Place((RectTransform)roll.transform, 0.5f, 0, 0.5f, 0, -170, 18, 170, 82);
@@ -644,8 +1062,11 @@ namespace RobaColores.Game.Presentation
             UiKit.Place(winner.rectTransform, 0, 0, 1, 0, 28, 78, -28, 132);
             var winnerLabel = UiKit.Label(winner.transform, winnerText, 24, TextAnchor.MiddleCenter, UiKit.Parchment);
             UiKit.Stretch(winnerLabel.rectTransform);
-            var go = MenuWidgets.FrameButton(box, "CONTINUAR", 26, () => { pendingResults = false; Refresh(); }, new Color32(137, 83, 42, 255));
-            UiKit.Place((RectTransform)go.transform, 0.5f, 0, 0.5f, 0, -110, 16, 110, 64);
+            if (session.Mode != GameMode.Simultaneous)
+            {
+                var go = MenuWidgets.FrameButton(box, "CONTINUAR", 26, () => { pendingResults = false; Refresh(); }, new Color32(137, 83, 42, 255));
+                UiKit.Place((RectTransform)go.transform, 0.5f, 0, 0.5f, 0, -110, 16, 110, 64);
+            }
         }
 
         void BeginSteal()
@@ -755,6 +1176,14 @@ namespace RobaColores.Game.Presentation
         void ShowGameOver()
         {
             var box = Modal("Fin de la partida", 780, 460);
+            if (session.Aborted)
+            {
+                var text = UiKit.Label(box, "Un jugador abandonó la partida.\nNo hay ganador.", 30, TextAnchor.MiddleCenter, UiKit.Ink);
+                UiKit.Place(text.rectTransform, 0, 0, 1, 1, 24, 110, -24, -80);
+                var menuAbort = MenuWidgets.FrameButton(box, "MENÚ", 24, () => SceneManager.LoadScene("Menu"), new Color32(89, 55, 37, 255));
+                UiKit.Place((RectTransform)menuAbort.transform, 0.5f, 0, 0.5f, 0, -180, 18, 180, 72);
+                return;
+            }
             var o = session.Outcome;
             if (o.Kind == OutcomeKind.WinByFinish || o.Kind == OutcomeKind.WinByElimination)
             {
